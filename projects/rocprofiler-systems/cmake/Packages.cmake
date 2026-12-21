@@ -62,6 +62,9 @@ rocprofiler_systems_add_interface_library(rocprofiler-systems-fmt
 rocprofiler_systems_add_interface_library(rocprofiler-systems-spdlog
     "Provides spdlog library"
 )
+rocprofiler_systems_add_interface_library(rocprofiler-systems-cpu-snap
+    "Provides the cpu-snap call-stack sampler"
+)
 rocprofiler_systems_add_interface_library(rocprofiler-systems-timemory
     "Provides timemory libraries"
 )
@@ -820,6 +823,14 @@ else()
             $<$<BOOL:${PAPI_pfm_LIBRARY}>:$<BUILD_INTERFACE:${PAPI_pfm_LIBRARY}>>
     )
 endif()
+
+# ----------------------------------------------------------------------------------------#
+#
+# cpu-snap
+#
+# ----------------------------------------------------------------------------------------#
+
+include(CpuSnap)
 
 # ----------------------------------------------------------------------------------------#
 #
