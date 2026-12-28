@@ -86,14 +86,15 @@ public:
             std::span{ captured.stack }.first(size - k_below), stack.begin() + k_below,
             [](std::byte value) { return static_cast<std::uint8_t>(value); });
 
-        const services::callstack::snapshot now{ .timestamp_ns = timestamp_ns,
-                                                 .cpu_time_ns  = cpu_time_ns,
-                                                 .stack_base_addr =
-                                                     captured.stack_addr - k_below,
-                                                 .stack_size =
-                                                     static_cast<std::uint32_t>(size),
-                                                 .regs  = captured.regs,
-                                                 .stack = stack.data() };
+        // As from the sampler, no more CPU time than the clock has counted.
+        const services::callstack::snapshot now{
+            .timestamp_ns    = timestamp_ns,
+            .cpu_time_ns     = std::min(cpu_time_ns, timestamp_ns),
+            .stack_base_addr = captured.stack_addr - k_below,
+            .stack_size      = static_cast<std::uint32_t>(size),
+            .regs            = captured.regs,
+            .stack           = stack.data()
+        };
         const auto record = m_encoder->encode(m_windows[tid], tid, now);
         m_framer->write_encoded(record.type, record.body);
     }

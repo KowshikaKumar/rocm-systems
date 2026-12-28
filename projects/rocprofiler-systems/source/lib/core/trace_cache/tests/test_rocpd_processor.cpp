@@ -946,10 +946,9 @@ TEST_F(rocpd_processor_test_interface,
     prepare({});
     rocprofsys::trace_cache::testing::stream_writer stream;
 
-    // The first sample draws no region, so it registers no track.
     stream.snapshot(k_thread_id, sample_time(1), k_sampled_address);
     process(stream);
-    EXPECT_EQ(writer().track_registrations("Thread 300"), 0U);
+    EXPECT_EQ(writer().track_registrations("Thread 300"), 1U);
 
     stream.snapshot(k_thread_id, sample_time(2), k_sampled_address);
     stream.snapshot(k_thread_id, sample_time(3), k_sampled_address);
@@ -959,7 +958,8 @@ TEST_F(rocpd_processor_test_interface,
 
     EXPECT_EQ(writer().track_registrations("Thread 300"), 1U);
     EXPECT_THAT(region_times(writer()),
-                ElementsAre(std::array{ k_thread_id, sample_time(1), sample_time(2) },
+                ElementsAre(std::array{ k_thread_id, sample_time(0), sample_time(1) },
+                            std::array{ k_thread_id, sample_time(1), sample_time(2) },
                             std::array{ k_thread_id, sample_time(2), sample_time(3) },
                             std::array{ k_thread_id, sample_time(3), sample_time(4) }));
     for(const auto& region : writer().regions())
@@ -991,7 +991,9 @@ TEST_F(rocpd_processor_test_interface, each_sampled_thread_gets_its_own_track)
     EXPECT_EQ(writer().track_registrations("Thread 301"), 1U);
     EXPECT_THAT(
         region_times(writer()),
-        ElementsAre(std::array{ k_thread_id, sample_time(1), sample_time(2) },
+        ElementsAre(std::array{ k_thread_id, sample_time(0), sample_time(1) },
+                    std::array{ k_second_thread, sample_time(0), sample_time(1) },
+                    std::array{ k_thread_id, sample_time(1), sample_time(2) },
                     std::array{ k_second_thread, sample_time(1), sample_time(2) },
                     std::array{ k_thread_id, sample_time(2), sample_time(3) },
                     std::array{ k_second_thread, sample_time(2), sample_time(3) }));
@@ -1011,7 +1013,8 @@ TEST_F(rocpd_processor_test_interface, region_after_a_wait_covers_only_the_cpu_t
     process(stream);
 
     EXPECT_THAT(region_times(writer()),
-                ElementsAre(std::array{ k_thread_id, sample_time(1), sample_time(2) },
+                ElementsAre(std::array{ k_thread_id, sample_time(0), sample_time(1) },
+                            std::array{ k_thread_id, sample_time(1), sample_time(2) },
                             std::array{ k_thread_id, sample_time(2) + k_wait,
                                         sample_time(3) + k_wait }));
 }
@@ -1043,7 +1046,7 @@ TEST_F(rocpd_processor_test_interface, slice_of_a_thread_missing_from_the_metada
     prepare({});
     rocprofsys::trace_cache::testing::stream_writer stream;
 
-    // The second sample of the thread gives its first slice.
+    // The first sample of the thread already gives a slice.
     stream.snapshot(k_unknown_thread, sample_time(1), k_sampled_address);
     stream.snapshot(k_unknown_thread, sample_time(2), k_sampled_address);
 

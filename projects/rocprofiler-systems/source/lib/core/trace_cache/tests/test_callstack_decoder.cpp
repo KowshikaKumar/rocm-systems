@@ -61,6 +61,8 @@ constexpr std::uint64_t k_t4000 = 4000;
 constexpr std::uint64_t k_t5000 = 5000;
 constexpr std::uint64_t k_t6000 = 6000;
 constexpr std::uint64_t k_t7000 = 7000;
+// The CPU time of the first sample in decode_own_stack().
+constexpr std::uint64_t k_first_cpu_time_ns = 100;
 
 /// A slice that owns its strings.
 struct slice
@@ -221,8 +223,8 @@ protected:
         return m_slices;
     }
 
-    /// The slices of two samples of @p captured, with the modules of this process. The
-    /// first sample draws nothing, so these are the slices of the second one.
+    /// Decodes two samples of @p captured, with the modules of this process, and checks
+    /// that both draw the same frames. Returns the slices of the second one.
     std::vector<slice> decode_own_stack(const captured_stack&    captured,
                                         std::vector<std::string> skipped = {})
     {
@@ -232,14 +234,27 @@ protected:
         stream.modules(list);
         m_first_ns  = list.timestamp_ns + 1;
         m_second_ns = list.timestamp_ns + 2;
-        stream.snapshot(k_tid, m_first_ns, captured);
+        stream.snapshot(k_tid, m_first_ns, captured, k_first_cpu_time_ns);
         stream.snapshot(k_tid, m_second_ns, captured);
         m_slices.clear();
         for(const auto& chunk : stream.take_chunks())
         {
             m_decoder->feed(chunk);
         }
-        return m_slices;
+
+        auto first = m_slices;
+        std::erase_if(first,
+                      [this](const slice& entry) { return entry.end != m_first_ns; });
+        auto second = m_slices;
+        std::erase_if(second,
+                      [this](const slice& entry) { return entry.end != m_second_ns; });
+        EXPECT_EQ(names_of(first), names_of(second));
+        const std::vector<span_of_thread> first_times(
+            second.size(), { .tid   = k_tid,
+                             .start = m_first_ns - k_first_cpu_time_ns,
+                             .end   = m_first_ns });
+        EXPECT_EQ(times_of(first), first_times);
+        return second;
     }
 
     testing::stream_writer             m_stream;
@@ -250,12 +265,23 @@ protected:
 };
 
 TEST_F(callstack_decoder_test_interface,
-       first_sample_draws_no_slice_the_second_starts_at_the_first)
+       thread_with_one_sample_gives_one_slice_of_its_cpu_time)
+{
+    constexpr std::uint64_t k_cpu_time = 300;
+    build();
+
+    m_stream.snapshot(k_tid, k_t1000, k_address, k_cpu_time);
+
+    EXPECT_THAT(times_of(decode()),
+                ElementsAre(span_of_thread{ k_tid, k_t1000 - k_cpu_time, k_t1000 }));
+}
+
+TEST_F(callstack_decoder_test_interface, later_slice_starts_at_the_previous_sample)
 {
     build();
 
     m_stream.snapshot(k_tid, k_t1000, k_address);
-    EXPECT_THAT(decode(), IsEmpty());
+    EXPECT_THAT(times_of(decode()), ElementsAre(span_of_thread{ k_tid, 0, k_t1000 }));
 
     m_stream.snapshot(k_tid, k_t2000, k_address);
     const auto second = decode();
@@ -279,7 +305,9 @@ TEST_F(callstack_decoder_test_interface, threads_are_independent)
 
     const auto slices = decode();
     ASSERT_THAT(times_of(slices),
-                ElementsAre(span_of_thread{ k_tid, k_t1000, k_t2000 },
+                ElementsAre(span_of_thread{ k_tid, 0, k_t1000 },
+                            span_of_thread{ k_other_tid, 0, k_t1500 },
+                            span_of_thread{ k_tid, k_t1000, k_t2000 },
                             span_of_thread{ k_other_tid, k_t1500, k_t2600 }));
     EXPECT_EQ(slices.back().track_name, "Thread 8");
 }
@@ -289,7 +317,7 @@ TEST_F(callstack_decoder_test_interface, a_wait_stays_empty)
     // Longer than a tick of any kernel (at most 10 ms).
     constexpr std::uint64_t k_cpu_time = 20'000'000;
     constexpr std::uint64_t k_wait     = 50'000'000;
-    constexpr std::uint64_t k_first    = k_t1000;
+    constexpr std::uint64_t k_first    = k_t1000 + k_cpu_time;
     constexpr std::uint64_t k_second   = k_first + k_cpu_time;
     constexpr std::uint64_t k_third    = k_second + k_wait + k_cpu_time;
     constexpr std::uint64_t k_fourth   = k_third + (3 * k_cpu_time);
@@ -302,7 +330,8 @@ TEST_F(callstack_decoder_test_interface, a_wait_stays_empty)
     m_stream.snapshot(k_tid, k_fourth, k_address, 3 * k_cpu_time);
 
     EXPECT_THAT(times_of(decode()),
-                ElementsAre(span_of_thread{ k_tid, k_first, k_second },
+                ElementsAre(span_of_thread{ k_tid, k_t1000, k_first },
+                            span_of_thread{ k_tid, k_first, k_second },
                             span_of_thread{ k_tid, k_second + k_wait, k_third },
                             span_of_thread{ k_tid, k_third, k_fourth }));
 }
@@ -363,7 +392,7 @@ TEST_F(callstack_decoder_test_interface,
     m_stream.snapshot(k_tid, k_t2000, k_address);
     const auto slices = decode();
 
-    ASSERT_THAT(names_of(slices), ElementsAre("0x1234abcd"));
+    ASSERT_THAT(names_of(slices), ElementsAre("0x1234abcd", "0x1234abcd"));
     EXPECT_EQ(nlohmann::json::parse(slices.front().call_stack),
               (nlohmann::json{
                   { "name", "0x1234abcd" }, { "pc", "1234ABCD" }, { "file", "" } }));
@@ -392,7 +421,8 @@ TEST_F(callstack_decoder_test_interface, text_that_is_not_utf8_is_replaced_in_th
     }
     const auto slices = decode();
 
-    ASSERT_THAT(names_of(slices), ElementsAre("bad\xff", "0x7f0000401100"));
+    ASSERT_THAT(names_of(slices),
+                ElementsAre("bad\xff", "bad\xff", "0x7f0000401100", "0x7f0000401100"));
     const auto symbol = nlohmann::json::parse(slices.front().call_stack);
     EXPECT_EQ(symbol.at("name"), "bad\uFFFD");
     EXPECT_EQ(symbol.at("file"), library.path());
@@ -410,7 +440,7 @@ TEST_F(callstack_decoder_test_interface,
     m_stream.modules({ .timestamp_ns = 1, .modules = { loaded_at_base(first.path()) } });
     m_stream.snapshot(k_tid, k_t1000, k_base + k_offset);
     m_stream.snapshot(k_tid, k_t2000, k_base + k_offset);
-    ASSERT_THAT(names_of(decode()), ElementsAre("before"));
+    ASSERT_THAT(names_of(decode()), ElementsAre("before", "before"));
 
     m_stream.unload(k_t3000, loaded_at_base(first.path()));
     m_stream.snapshot(k_tid, k_t3500, k_base + k_offset);
@@ -436,7 +466,7 @@ TEST_F(callstack_decoder_test_interface,
     // A thread whose samples from before the replacement come after it in the stream.
     m_stream.snapshot(k_other_tid, k_t1500, k_base + k_offset);
     m_stream.snapshot(k_other_tid, k_t2600, k_base + k_offset);
-    EXPECT_THAT(names_of(decode()), ElementsAre("before"));
+    EXPECT_THAT(names_of(decode()), ElementsAre("before", "before"));
 }
 
 TEST_F(callstack_decoder_test_interface,
@@ -455,7 +485,7 @@ TEST_F(callstack_decoder_test_interface,
         { .timestamp_ns = 1, .modules = { loaded_at_base(library.path()) } });
     m_stream.snapshot(k_tid, k_t1000, k_base + k_offset);
     m_stream.snapshot(k_tid, k_t2000, k_base + k_offset);
-    ASSERT_THAT(names_of(decode()), ElementsAre("before"));
+    ASSERT_THAT(names_of(decode()), ElementsAre("before", "before"));
 
     m_stream.unload(k_t3000, loaded_at_base(library.path()));
     m_stream.load(k_t4000, shifted);
@@ -505,7 +535,8 @@ TEST_F(callstack_decoder_test_interface, malformed_chunk_throws)
     cut.bytes.pop_back();
     EXPECT_THROW(m_decoder->feed(cut), std::runtime_error);
     EXPECT_THAT(times_of(m_slices),
-                ElementsAre(span_of_thread{ k_tid, k_t1000, k_t2000 }));
+                ElementsAre(span_of_thread{ k_tid, 0, k_t1000 },
+                            span_of_thread{ k_tid, k_t1000, k_t2000 }));
 }
 
 }  // namespace

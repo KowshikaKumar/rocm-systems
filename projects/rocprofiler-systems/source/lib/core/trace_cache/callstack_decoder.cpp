@@ -115,11 +115,9 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
         auto const [previous, is_first] =
             previous_timestamp.try_emplace(tid, timestamp_ns);
         auto const previous_ns = std::exchange(previous->second, timestamp_ns);
-        auto const start       = slice_start(previous_ns, sample, tick_ns);
-        if(is_first)
-        {
-            return;
-        }
+        // The first sample has no previous one: its CPU time alone gives the start.
+        auto const start = is_first ? timestamp_ns - sample.cpu_time_ns
+                                    : slice_start(previous_ns, sample, tick_ns);
 
         symbolize(frames, timestamp_ns);
 
