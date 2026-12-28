@@ -70,7 +70,7 @@ public:
     {
         /**
          * Target per-thread sample rate in Hertz, at least k_min_sample_freq_hz; see
-         * timer_period(). Each thread's timer measures wall time.
+         * timer_period(). Each thread's timer measures its CPU time.
          */
         double sample_freq_hz = 0.0;
 
@@ -148,15 +148,6 @@ public:
      * Idempotent; no-op when not running.
      */
     void resume() noexcept;
-
-    /**
-     * @brief Whether the sampler is paused.
-     * @return True if the sampler is currently paused.
-     */
-    [[nodiscard]] bool is_paused() const noexcept
-    {
-        return m_paused.load(std::memory_order_acquire);
-    }
 
     /**
      * @brief Stop the sampler.

@@ -109,8 +109,8 @@ TEST_F(streaming_pipeline_test_interface, records_are_counted_by_type_with_their
 {
     constexpr std::size_t k_lost_first  = 3;
     constexpr std::size_t k_lost_second = 4;
-    // u64 timestamp, u32 tid, u32 stack_size, u32 reg_mask.
-    constexpr std::size_t k_delta_prefix_bytes = 20;
+    // u64 timestamp, u64 cpu_time, u32 tid, u32 stack_size, u32 reg_mask.
+    constexpr std::size_t k_delta_prefix_bytes = 28;
     // u16 word index, u16 word count, one word.
     constexpr std::size_t k_one_word_run_bytes = 12;
     constexpr std::size_t k_full_bytes =

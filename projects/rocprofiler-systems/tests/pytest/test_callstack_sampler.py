@@ -231,41 +231,25 @@ class TestCallstackSampler(RocprofsysTest):
             fail_regex=[WORKER_FAILED_REGEX],
         )
 
-    def _run_sleep_interrupts(self, trace_delay: str):
-        return self.run_test(
+    @pytest.mark.sys_run
+    def test_leaves_sleeps_undisturbed(self):
+        result = self.run_test(
             "sys_run",
             "minimal-sleep-interrupts",
-            env=_callstack_env(
-                ROCPROFSYS_SAMPLING_FREQ="1000", ROCPROFSYS_TRACE_DELAY=trace_delay
-            ),
+            env=_callstack_env(ROCPROFSYS_SAMPLING_FREQ="1000"),
             run_args=[str(SLEEP_ITERATIONS)],
         )
-
-    # The two sleep tests are a pair with the same program and settings but the delay:
-    # without the interruptions of the second, the zero of the first shows nothing.
-    @pytest.mark.sys_run
-    def test_paused_sampling_leaves_sleeps_undisturbed(self):
-        # the delay outlasts the run
-        result = self._run_sleep_interrupts(trace_delay="60.0")
         self.assert_regex(
             result,
             pass_regex=[
-                SUMMARY_REGEX,
+                r"experimental call-stack sampler: \d+ samples on [1-9]\d* threads",
                 r"sleep_interrupts:.*interrupted=0 short_sleeps=0",
             ],
         )
 
     @pytest.mark.sys_run
-    def test_sampling_resumes_after_delay(self):
-        result = self._run_sleep_interrupts(trace_delay="0.5")
-        self.assert_regex(
-            result,
-            pass_regex=[SUMMARY_REGEX, r"sleep_interrupts:.*interrupted=[1-9]\d*"],
-        )
-
-    @pytest.mark.sys_run
     @pytest.mark.parametrize(
-        "setting", ["ROCPROFSYS_SAMPLING_CPUTIME", "ROCPROFSYS_SAMPLING_OVERFLOW"]
+        "setting", ["ROCPROFSYS_SAMPLING_REALTIME", "ROCPROFSYS_SAMPLING_OVERFLOW"]
     )
     def test_rejects(self, setting):
         result = self.run_test(

@@ -14,12 +14,11 @@
  * and wakes the worker via an eventfd when the ring is a quarter full. The worker drains
  * the rings off-handler.
  *
- * Clock: the timers run on CLOCK_MONOTONIC (wall time), so a sampled thread is
- * interrupted at the sample rate even while it sleeps. A blocking system call
- * (poll, epoll_wait, nanosleep, ...) in such a thread returns EINTR once per
- * tick, because SA_RESTART does not cover them; applications must retry on EINTR (as
- * robust code does anyway). The handler stamps the samples with
- * CLOCK_BOOTTIME.
+ * Clock: each timer measures the CPU time of its thread, in user and kernel mode. A
+ * thread that sleeps or waits gets no signal, so its system call is not interrupted. The
+ * kernel checks these timers once per scheduler tick (1 / CONFIG_HZ), so a thread gets
+ * at most CONFIG_HZ samples per second; each sample says how many periods it stands for
+ * (snapshot::cpu_time_ns). The handler stamps the samples with CLOCK_BOOTTIME.
  *
  * drain_into hands each snapshot (saved GPRs + stack copy + stack base) to the
  * streaming pipeline, which writes it raw; nothing is unwound here.

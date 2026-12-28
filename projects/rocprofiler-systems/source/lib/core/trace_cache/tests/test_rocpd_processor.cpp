@@ -997,22 +997,23 @@ TEST_F(rocpd_processor_test_interface, each_sampled_thread_gets_its_own_track)
                     std::array{ k_second_thread, sample_time(2), sample_time(3) }));
 }
 
-TEST_F(rocpd_processor_test_interface, region_after_a_pause_starts_at_the_resume)
+TEST_F(rocpd_processor_test_interface, region_after_a_wait_covers_only_the_cpu_time)
 {
-    constexpr std::uint64_t k_resume = sample_time(2) + (k_sample_period_ns / 2);
-    prepare({},
-            [](metadata_registry& metadata) { metadata.add_sampling_resume(k_resume); });
+    // Longer than a tick of any kernel (at most 10 ms).
+    constexpr std::uint64_t k_wait = 50'000'000;
+    prepare({});
     rocprofsys::trace_cache::testing::stream_writer stream;
 
-    for(const std::uint64_t number : { 1, 2, 3 })
-    {
-        stream.snapshot(k_thread_id, sample_time(number), k_sampled_address);
-    }
+    stream.snapshot(k_thread_id, sample_time(1), k_sampled_address, k_sample_period_ns);
+    stream.snapshot(k_thread_id, sample_time(2), k_sampled_address, k_sample_period_ns);
+    stream.snapshot(k_thread_id, sample_time(3) + k_wait, k_sampled_address,
+                    k_sample_period_ns);
     process(stream);
 
     EXPECT_THAT(region_times(writer()),
                 ElementsAre(std::array{ k_thread_id, sample_time(1), sample_time(2) },
-                            std::array{ k_thread_id, k_resume, sample_time(3) }));
+                            std::array{ k_thread_id, sample_time(2) + k_wait,
+                                        sample_time(3) + k_wait }));
 }
 
 TEST_F(rocpd_processor_test_interface, frames_of_a_skipped_module_give_no_region)

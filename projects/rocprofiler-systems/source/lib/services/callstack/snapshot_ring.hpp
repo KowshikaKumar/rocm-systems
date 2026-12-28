@@ -51,6 +51,9 @@ struct snapshot
 {
     /** Sample timestamp in nanoseconds of the timeline clock. */
     std::uint64_t timestamp_ns = 0;
+    /** CPU time that the sample stands for: what the thread used since the last one, in
+     * whole periods of its timer. */
+    std::uint64_t cpu_time_ns = 0;
     /** Base address of the captured stack slab in the thread VAS: stack_copy_begin() of
      * the interrupted RSP. */
     std::uint64_t stack_base_addr = 0;

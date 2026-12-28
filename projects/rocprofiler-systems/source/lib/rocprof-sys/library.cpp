@@ -169,12 +169,6 @@ register_sampled_thread(services::threads::pid_type tid)
     utility::thread_metadata_source{}.register_thread(static_cast<std::uint64_t>(tid));
 }
 
-void
-record_sampling_resume(std::uint64_t resume_ns)
-{
-    trace_cache::get_metadata_registry().add_sampling_resume(resume_ns);
-}
-
 // The events that can be counted here; warns about every other one.
 [[nodiscard]] std::vector<std::string>
 countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
@@ -927,9 +921,8 @@ rocprofsys_init_tooling_hidden(void)
         if(use_callstack_sampling)
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
-            services::callstack::setup(config::get_sampling_freq(),
-                                       &store_callstack_chunk, &record_sampling_resume,
-                                       &register_sampled_thread);
+            services::callstack::setup(config::get_sampling_cputime_freq(),
+                                       &store_callstack_chunk, &register_sampled_thread);
         }
 
         rocprofiler_sdk::set_session(get_control_session());
@@ -1007,7 +1000,7 @@ rocprofsys_init_tooling_hidden(void)
             // The timemory sampler delays each thread's timers itself; the call-stack
             // sampler starts paused for the delay through this window.
             const auto samp_delay =
-                use_callstack_sampling ? config::get_sampling_delay() : 0.0;
+                use_callstack_sampling ? config::get_sampling_cputime_delay() : 0.0;
             const auto samp_dur = config::get_sampling_duration();
             if(samp_delay > 0.0 || samp_dur > 0.0)
             {

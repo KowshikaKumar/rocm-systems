@@ -61,8 +61,6 @@ constexpr std::uint64_t k_t4000 = 4000;
 constexpr std::uint64_t k_t5000 = 5000;
 constexpr std::uint64_t k_t6000 = 6000;
 constexpr std::uint64_t k_t7000 = 7000;
-constexpr std::uint64_t k_t9000 = 9000;
-constexpr std::uint64_t k_t9500 = 9500;
 
 /// A slice that owns its strings.
 struct slice
@@ -197,8 +195,7 @@ search_and_capture(captured_stack& captured)
 class callstack_decoder_test_interface : public ::testing::Test
 {
 protected:
-    void build(std::vector<std::string>   skipped_module_prefixes = {},
-               std::vector<std::uint64_t> sampling_resumes        = {})
+    void build(std::vector<std::string> skipped_module_prefixes = {})
     {
         m_decoder = std::make_unique<callstack_decoder>(
             [this](const backtrace_region_sample& sample) {
@@ -210,7 +207,7 @@ protected:
                                      .category   = std::string{ sample.category },
                                      .call_stack = std::string{ sample.call_stack } });
             },
-            std::move(skipped_module_prefixes), std::move(sampling_resumes));
+            std::move(skipped_module_prefixes));
     }
 
     /// Feeds what was written since the last call; returns the slices that it gave.
@@ -287,20 +284,27 @@ TEST_F(callstack_decoder_test_interface, threads_are_independent)
     EXPECT_EQ(slices.back().track_name, "Thread 8");
 }
 
-TEST_F(callstack_decoder_test_interface, a_pause_stays_empty)
+TEST_F(callstack_decoder_test_interface, a_wait_stays_empty)
 {
-    build({}, { k_t5000, k_t9000 });
+    // Longer than a tick of any kernel (at most 10 ms).
+    constexpr std::uint64_t k_cpu_time = 20'000'000;
+    constexpr std::uint64_t k_wait     = 50'000'000;
+    constexpr std::uint64_t k_first    = k_t1000;
+    constexpr std::uint64_t k_second   = k_first + k_cpu_time;
+    constexpr std::uint64_t k_third    = k_second + k_wait + k_cpu_time;
+    constexpr std::uint64_t k_fourth   = k_third + (3 * k_cpu_time);
+    build();
 
-    for(const std::uint64_t time : { k_t1000, k_t2000, k_t6000, k_t7000, k_t9500 })
-    {
-        m_stream.snapshot(k_tid, time, k_address);
-    }
+    m_stream.snapshot(k_tid, k_first, k_address, k_cpu_time);
+    m_stream.snapshot(k_tid, k_second, k_address, k_cpu_time);
+    m_stream.snapshot(k_tid, k_third, k_address, k_cpu_time);
+    // One sample for three periods.
+    m_stream.snapshot(k_tid, k_fourth, k_address, 3 * k_cpu_time);
 
     EXPECT_THAT(times_of(decode()),
-                ElementsAre(span_of_thread{ k_tid, k_t1000, k_t2000 },
-                            span_of_thread{ k_tid, k_t5000, k_t6000 },
-                            span_of_thread{ k_tid, k_t6000, k_t7000 },
-                            span_of_thread{ k_tid, k_t9000, k_t9500 }));
+                ElementsAre(span_of_thread{ k_tid, k_first, k_second },
+                            span_of_thread{ k_tid, k_second + k_wait, k_third },
+                            span_of_thread{ k_tid, k_third, k_fourth }));
 }
 
 TEST_F(callstack_decoder_test_interface,

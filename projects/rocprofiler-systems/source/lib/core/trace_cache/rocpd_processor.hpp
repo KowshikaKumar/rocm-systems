@@ -780,7 +780,7 @@ rocpd_processor_t<Policy>::rocpd_processor_t(
 , m_output(std::move(output))
 , m_callstack_decoder(
       [this](const backtrace_region_sample& slice) { handle_callstack_slice(slice); },
-      std::move(callstack_skipped_module_prefixes), m_metadata->get_sampling_resumes())
+      std::move(callstack_skipped_module_prefixes))
 {
     if(!m_writer)
     {

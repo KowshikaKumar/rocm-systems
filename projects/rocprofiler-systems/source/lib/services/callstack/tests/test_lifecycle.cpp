@@ -42,20 +42,6 @@ constexpr double k_freq_hz = 1'000.0;
 // Some tens of periods, and more than one even when the machine is busy.
 constexpr auto k_run_time = std::chrono::milliseconds{ 100 };
 
-/// The times that lifecycle passed to on_resume.
-std::vector<std::uint64_t>&
-resume_times()
-{
-    static std::vector<std::uint64_t> s_times;
-    return s_times;
-}
-
-void
-record_resume(std::uint64_t resume_ns)
-{
-    resume_times().push_back(resume_ns);
-}
-
 /// The threads that lifecycle passed to on_attach. Written by the sampler's worker;
 /// read it after stop().
 std::vector<std::uint32_t>&
@@ -80,7 +66,7 @@ setup_into(stream_units& units)
         [&units](std::span<const std::byte> unit) {
             units.emplace_back(unit.begin(), unit.end());
         },
-        &record_resume, &record_attach);
+        &record_attach);
 }
 
 /// Runs a new thread of @p kind, listed in the registry while it is busy, and returns
@@ -132,7 +118,6 @@ calls_before_setup()
     const auto tid = run_listed_thread(threads::thread_kind::application);
     stop();
     EXPECT_GT(snapshots_of_thread(units, tid), 0U);
-    EXPECT_TRUE(resume_times().empty());
 
     exit_with_the_result();
 }
@@ -155,36 +140,6 @@ setup_with_threads_of_both_kinds()
     exit_with_the_result();
 }
 
-/// The times around the one resume() that found the sampler paused.
-struct pause_times
-{
-    std::uint64_t paused_at     = 0;
-    std::uint64_t before_resume = 0;
-    std::uint64_t after_resume  = 0;
-};
-
-/// Checks the reported resume time and the samples of @p units against @p times.
-void
-check_resume(const stream_units& units, const pause_times& times)
-{
-    EXPECT_EQ(resume_times().size(), 1U);
-    const auto resume_ns = resume_times().empty() ? 0 : resume_times().front();
-    EXPECT_GE(resume_ns, times.before_resume);
-    EXPECT_LE(resume_ns, times.after_resume);
-
-    // One signal may have been on its way at the pause.
-    const auto snapshots = snapshots_of(units);
-    EXPECT_LE(std::ranges::count_if(snapshots,
-                                    [&](const auto& snapshot) {
-                                        return snapshot.timestamp_ns > times.paused_at &&
-                                               snapshot.timestamp_ns < resume_ns;
-                                    }),
-              1);
-    EXPECT_TRUE(std::ranges::any_of(snapshots, [resume_ns](const auto& snapshot) {
-        return snapshot.timestamp_ns >= resume_ns;
-    }));
-}
-
 void
 pause_and_resume()
 {
@@ -196,20 +151,26 @@ pause_and_resume()
     threads::get_thread_registry().add_thread(current_tid(),
                                               threads::thread_kind::application);
     spin_for_cpu_time(k_run_time);
-    resume();
-    EXPECT_TRUE(resume_times().empty());
 
     pause();
-    pause_times times{ .paused_at = clocks::timeline::now_ns() };
+    const auto paused_at = clocks::timeline::now_ns();
     spin_for_cpu_time(k_paused_time);
-    times.before_resume = clocks::timeline::now_ns();
-    resume();
-    times.after_resume = clocks::timeline::now_ns();
+    const auto resumed_at = clocks::timeline::now_ns();
     resume();
     spin_for_cpu_time(k_run_time);
     stop();
 
-    check_resume(units, times);
+    // One signal may have been on its way at the pause.
+    const auto snapshots = snapshots_of(units);
+    EXPECT_LE(std::ranges::count_if(snapshots,
+                                    [paused_at, resumed_at](const auto& snapshot) {
+                                        return snapshot.timestamp_ns > paused_at &&
+                                               snapshot.timestamp_ns < resumed_at;
+                                    }),
+              1);
+    EXPECT_TRUE(std::ranges::any_of(snapshots, [resumed_at](const auto& snapshot) {
+        return snapshot.timestamp_ns >= resumed_at;
+    }));
 
     exit_with_the_result();
 }
@@ -225,7 +186,7 @@ resume_after_a_stop_while_paused()
 
     resume();
 
-    EXPECT_TRUE(resume_times().empty());
+    EXPECT_FALSE(has_timers());
 
     exit_with_the_result();
 }
@@ -271,7 +232,7 @@ sink_error_in_stop()
             ++calls;
             throw std::runtime_error{ "the sink of the test failed" };
         },
-        &record_resume, &record_attach);
+        &record_attach);
     // The module list alone does not fill a unit: stop() makes the first call.
     EXPECT_EQ(calls, 0);
 
@@ -448,7 +409,8 @@ TEST_F(callstack_lifecycle_test_interface, setup_samples_the_published_threads)
                 ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
-TEST_F(callstack_lifecycle_test_interface, resume_reports_a_time_only_after_a_pause)
+TEST_F(callstack_lifecycle_test_interface,
+       paused_sampler_takes_no_samples_and_a_resumed_one_does)
 {
     EXPECT_EXIT(pause_and_resume(), ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }

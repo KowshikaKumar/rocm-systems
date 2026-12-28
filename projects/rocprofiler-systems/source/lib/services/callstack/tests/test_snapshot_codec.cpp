@@ -30,16 +30,17 @@ constexpr std::uint32_t k_tid   = 42;
 constexpr std::uint64_t k_word  = sizeof(std::uint64_t);
 constexpr std::uint64_t k_stack = 0x7ffd'1234'5000;
 // Where the fields of a delta body start.
-constexpr std::size_t k_tid_at        = 8;
-constexpr std::size_t k_stack_size_at = 12;
-constexpr std::size_t k_reg_mask_at   = 16;
-constexpr std::size_t k_regs_at       = 20;
+constexpr std::size_t k_tid_at        = 16;
+constexpr std::size_t k_stack_size_at = 20;
+constexpr std::size_t k_reg_mask_at   = 24;
+constexpr std::size_t k_regs_at       = 28;
 
 using bytes_t = std::vector<std::byte>;
 
 struct rebuilt_snapshot
 {
     std::uint64_t                                   timestamp_ns = 0;
+    std::uint64_t                                   cpu_time_ns  = 0;
     std::uint32_t                                   tid          = 0;
     std::array<std::uint64_t, k_snapshot_reg_count> regs{};
     std::uint64_t                                   stack_addr = 0;
@@ -53,6 +54,7 @@ struct recording_handler : record_handler_interface
     void on_snapshot(const snapshot_record& record) override
     {
         snapshots.push_back({ .timestamp_ns = record.timestamp_ns,
+                              .cpu_time_ns  = record.cpu_time_ns,
                               .tid          = record.tid,
                               .regs         = record.regs,
                               .stack_addr   = record.stack_addr,
@@ -73,6 +75,8 @@ struct owned_snapshot : snapshot
 struct simulated_stack
 {
     static constexpr std::size_t k_bytes = 4 * std::size_t{ k_snapshot_stack_bytes };
+    // Gives each snapshot another CPU time, above 32 bits.
+    static constexpr std::uint64_t k_cpu_time_factor = 10'000'000'000;
 
     simulated_stack()
     : memory(k_bytes)
@@ -109,6 +113,7 @@ struct simulated_stack
     {
         owned_snapshot made;
         made.timestamp_ns    = timestamp_ns;
+        made.cpu_time_ns     = k_cpu_time_factor * timestamp_ns;
         made.stack_base_addr = k_stack + offset;
         // Shorter at the top of the stack, as process_vm_readv() returns it.
         made.stack_size = static_cast<std::uint32_t>(
@@ -211,6 +216,7 @@ protected:
                                    const snapshot&         original)
     {
         EXPECT_EQ(rebuilt.timestamp_ns, original.timestamp_ns);
+        EXPECT_EQ(rebuilt.cpu_time_ns, original.cpu_time_ns);
         EXPECT_EQ(rebuilt.tid, k_tid);
         EXPECT_EQ(rebuilt.regs, original.regs);
         EXPECT_EQ(rebuilt.stack_addr, original.stack_base_addr);

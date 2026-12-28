@@ -439,8 +439,7 @@ perfetto_processor_t::perfetto_processor_t(
 , m_use_annotations(config::get_perfetto_annotations())
 , m_default_group_by_queue(config::get_group_by_queue())
 , m_callstack_decoder([this](const backtrace_region_sample& sample) { handle(sample); },
-                      std::move(callstack_skipped_module_prefixes),
-                      m_metadata.get_sampling_resumes())
+                      std::move(callstack_skipped_module_prefixes))
 {
     for(const auto& agent_ptr : m_agent_manager.get_agents())
     {

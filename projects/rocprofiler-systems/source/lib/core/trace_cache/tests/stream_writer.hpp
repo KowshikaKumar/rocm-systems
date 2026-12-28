@@ -54,9 +54,13 @@ public:
         delta(timestamp_ns, maps_delta_record::op::remove, std::move(module));
     }
 
+    /// More CPU time than there is between two samples: the thread never waited.
+    static constexpr std::uint64_t k_ran_all_the_time = 1'000'000'000'000;
+
     /// A sample with nothing to unwind above @p instruction.
     void snapshot(std::uint32_t tid, std::uint64_t timestamp_ns,
-                  std::uint64_t instruction)
+                  std::uint64_t instruction,
+                  std::uint64_t cpu_time_ns = k_ran_all_the_time)
     {
         constexpr std::uint64_t k_stack_address = 0x7ffd'0000'1000;
 
@@ -65,11 +69,12 @@ public:
         captured.regs[services::callstack::k_slot_rsp] = k_stack_address;
         captured.stack_addr                            = k_stack_address;
         captured.stack.resize(sizeof(std::uint64_t));
-        snapshot(tid, timestamp_ns, captured);
+        snapshot(tid, timestamp_ns, captured, cpu_time_ns);
     }
 
     void snapshot(std::uint32_t tid, std::uint64_t timestamp_ns,
-                  const captured_stack& captured)
+                  const captured_stack& captured,
+                  std::uint64_t         cpu_time_ns = k_ran_all_the_time)
     {
         // The sampler's copy starts below RSP, with zeros here, and is no longer than
         // this; a record holds no more.
@@ -82,6 +87,7 @@ public:
             [](std::byte value) { return static_cast<std::uint8_t>(value); });
 
         const services::callstack::snapshot now{ .timestamp_ns = timestamp_ns,
+                                                 .cpu_time_ns  = cpu_time_ns,
                                                  .stack_base_addr =
                                                      captured.stack_addr - k_below,
                                                  .stack_size =

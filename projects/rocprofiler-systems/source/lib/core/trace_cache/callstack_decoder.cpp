@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/trace_cache/callstack_decoder.hpp"
+#include "common/clocks.hpp"
 #include "common/path.hpp"
 #include "core/config.hpp"
 #include "core/trace_cache/sample_type.hpp"
@@ -69,11 +70,9 @@ get_callstack_skipped_module_prefixes()
 
 struct callstack_decoder::impl : services::callstack::record_handler_interface
 {
-    impl(on_slice_fn on_slice_in, std::vector<std::string> skipped_module_prefixes_in,
-         std::vector<std::uint64_t> sampling_resumes_in)
+    impl(on_slice_fn on_slice_in, std::vector<std::string> skipped_module_prefixes_in)
     : on_slice{ std::move(on_slice_in) }
     , skipped_module_prefixes{ std::move(skipped_module_prefixes_in) }
-    , sampling_resumes{ std::move(sampling_resumes_in) }
     {}
 
     void on_maps_init(const services::callstack::maps_init_record& record) override
@@ -103,16 +102,20 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
             // Nothing unwound: the innermost address alone, so the sample is not lost.
             frames.push_back(snapshot.regs[services::callstack::k_slot_rip]);
         }
-        emit_slices(snapshot.tid, snapshot.timestamp_ns, frames);
+        emit_slices(snapshot.tid,
+                    { .timestamp_ns = snapshot.timestamp_ns,
+                      .cpu_time_ns  = snapshot.cpu_time_ns },
+                    frames);
     }
 
-    void emit_slices(std::uint32_t tid, std::uint64_t timestamp_ns,
+    void emit_slices(std::uint32_t tid, const sample_time& sample,
                      const std::vector<std::uint64_t>& frames)
     {
+        auto const timestamp_ns = sample.timestamp_ns;
         auto const [previous, is_first] =
             previous_timestamp.try_emplace(tid, timestamp_ns);
         auto const previous_ns = std::exchange(previous->second, timestamp_ns);
-        auto const start       = slice_start(sampling_resumes, previous_ns, timestamp_ns);
+        auto const start       = slice_start(previous_ns, sample, tick_ns);
         if(is_first)
         {
             return;
@@ -184,9 +187,10 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
                                    });
     }
 
-    on_slice_fn                 on_slice;
-    std::vector<std::string>    skipped_module_prefixes;
-    std::vector<std::uint64_t>  sampling_resumes;
+    on_slice_fn              on_slice;
+    std::vector<std::string> skipped_module_prefixes;
+    std::uint64_t            tick_ns =
+        static_cast<std::uint64_t>(clocks::scheduler_tick::period().count());
     services::callstack::reader reader;
     // Modules loaded over time, from the stream's maps records.
     services::callstack::module_map          modules;
@@ -200,11 +204,10 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
     std::unordered_map<std::uint32_t, std::uint64_t> previous_timestamp;
 };
 
-callstack_decoder::callstack_decoder(on_slice_fn                on_slice,
-                                     std::vector<std::string>   skipped_module_prefixes,
-                                     std::vector<std::uint64_t> sampling_resumes)
-: m_impl{ std::make_unique<impl>(std::move(on_slice), std::move(skipped_module_prefixes),
-                                 std::move(sampling_resumes)) }
+callstack_decoder::callstack_decoder(on_slice_fn              on_slice,
+                                     std::vector<std::string> skipped_module_prefixes)
+: m_impl{ std::make_unique<impl>(std::move(on_slice),
+                                 std::move(skipped_module_prefixes)) }
 {}
 
 callstack_decoder::~callstack_decoder() = default;

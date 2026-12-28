@@ -20,6 +20,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -38,6 +39,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/poll.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/select.h>
@@ -144,29 +146,13 @@ address_of(const void* pointer)
     return reinterpret_cast<std::uint64_t>(pointer);
 }
 
-/// The samples of the calling thread while it does @p run, those with an instruction
-/// pointer from @p begin to @p end. They are copied by the signal handler and rebuilt by
-/// the reader. @p before, if given, runs first and is sampled too: the slots of the ring
-/// then hold old data when @p run starts. Its samples are returned as well.
+/// The stream of the calling thread's samples while it does @p run. @p before, if given,
+/// runs first and is sampled too: the slots of the ring then hold old data when @p run
+/// starts.
 template <typename Run>
-[[nodiscard]] std::vector<captured_stack>
-samples_between(const char* begin, const char* end, Run run,
-                const std::function<void()>& before = nullptr)
+[[nodiscard]] stream_units
+stream_during(Run run, const std::function<void()>& before = nullptr)
 {
-    struct collector : record_handler_interface
-    {
-        void on_maps_init(const maps_init_record&) override {}
-        void on_maps_delta(const maps_delta_record&) override {}
-        void on_snapshot(const snapshot_record& record) override
-        {
-            samples.push_back({ .regs       = record.regs,
-                                .stack_addr = record.stack_addr,
-                                .stack = { record.stack.begin(), record.stack.end() } });
-        }
-
-        std::vector<captured_stack> samples;
-    };
-
     stream_units   units;
     signal_capture capture{ k_freq_hz };
     // On the heap: it holds a large buffer.
@@ -187,6 +173,32 @@ samples_between(const char* begin, const char* end, Run run,
     capture.disable_all();
     capture.detach_tid(current_tid(), *pipeline);
     pipeline->finalize();
+    return units;
+}
+
+/// The samples of the calling thread while it does @p run, those with an instruction
+/// pointer from @p begin to @p end. They are copied by the signal handler and rebuilt by
+/// the reader. The samples of @p before, see stream_during(), are returned as well.
+template <typename Run>
+[[nodiscard]] std::vector<captured_stack>
+samples_between(const char* begin, const char* end, Run run,
+                const std::function<void()>& before = nullptr)
+{
+    struct collector : record_handler_interface
+    {
+        void on_maps_init(const maps_init_record&) override {}
+        void on_maps_delta(const maps_delta_record&) override {}
+        void on_snapshot(const snapshot_record& record) override
+        {
+            samples.push_back({ .regs       = record.regs,
+                                .stack_addr = record.stack_addr,
+                                .stack = { record.stack.begin(), record.stack.end() } });
+        }
+
+        std::vector<captured_stack> samples;
+    };
+
+    const auto units = stream_during(run, before);
 
     collector handler;
     reader    stream_reader;
@@ -517,7 +529,7 @@ sample_with_trapped_copies()
         std::exit(k_exit_no_filter);
     }
     instance.register_thread(current_tid());
-    const bool is_sampled = wait_until([&instance] {
+    const bool is_sampled = run_until([&instance] {
         return instance.total_samples() > 0 && g_refused_calls.load() > 0;
     });
     instance.stop();
@@ -537,6 +549,22 @@ struct success_or_no_filter
         return !has_filter || ::testing::ExitedWithCode(EXIT_SUCCESS)(status);
     }
 };
+
+/// The CPU time that @p snapshots stand for.
+[[nodiscard]] std::chrono::nanoseconds
+sampled_cpu_time(const std::vector<sampled_snapshot>& snapshots)
+{
+    std::chrono::nanoseconds sum{ 0 };
+    for(const auto& snapshot : snapshots)
+    {
+        sum += std::chrono::nanoseconds{ snapshot.cpu_time_ns };
+    }
+    return sum;
+}
+
+/// What a sampled time may differ from the time used: the last period, one tick of a
+/// kernel with CONFIG_HZ=100, and the time around the run.
+constexpr auto k_cpu_time_slack = std::chrono::milliseconds{ 15 };
 
 /// The eventfds of the process.
 [[nodiscard]] std::ptrdiff_t
@@ -568,7 +596,7 @@ TEST(callstack_signal_capture_test, wakes_through_a_descriptor_that_no_fd_set_ho
     // From here on only the signal handler wakes it, when the thread's ring has enough
     // samples.
     capture.attach_tid(current_tid(), 0);
-    EXPECT_TRUE(wait_until([&capture] { return capture.wait(0) == 1; }));
+    EXPECT_TRUE(run_until([&capture] { return capture.wait(0) == 1; }));
 }
 
 TEST(callstack_signal_capture_test, handler_that_jumps_away_leaves_no_ring_in_use)
@@ -582,7 +610,7 @@ TEST(callstack_signal_capture_test, handler_that_jumps_away_leaves_no_ring_in_us
                                            .on_attach      = [](auto /*tid*/) {} } };
         instance.start();
         instance.register_thread(current_tid());
-        EXPECT_TRUE(wait_until([&instance] { return instance.total_samples() > 0; }));
+        EXPECT_TRUE(run_until([&instance] { return instance.total_samples() > 0; }));
 
         run_and_jump_out();
 
@@ -609,6 +637,58 @@ TEST(callstack_signal_capture_test, stack_copy_that_raises_sigsys_reaches_the_ap
     {
         GTEST_SKIP() << "the system refuses a filter of system calls";
     }
+}
+
+TEST(callstack_signal_capture_test, waiting_thread_is_neither_sampled_nor_interrupted)
+{
+    constexpr int k_polls      = 10;
+    constexpr int k_timeout_ms = 20;
+    int           timeouts     = 0;
+
+    const auto snapshots = snapshots_of(stream_during([&timeouts] {
+        for(int i = 0; i < k_polls; ++i)
+        {
+            // It fails with EINTR when a signal arrives.
+            timeouts += ::poll(nullptr, 0, k_timeout_ms) == 0 ? 1 : 0;
+        }
+    }));
+
+    EXPECT_EQ(timeouts, k_polls);
+    // The calls themselves take less than one period, or little more on a busy machine.
+    EXPECT_LE(snapshots.size(), 2U);
+}
+
+TEST(callstack_signal_capture_test, samples_stand_for_the_cpu_time_of_a_busy_thread)
+{
+    // Less than the ring holds samples for.
+    static constexpr auto k_run = std::chrono::milliseconds{ 50 };
+
+    const auto snapshots = snapshots_of(stream_during([] { spin_for_cpu_time(k_run); }));
+
+    EXPECT_GE(sampled_cpu_time(snapshots), k_run - k_cpu_time_slack);
+    EXPECT_LE(sampled_cpu_time(snapshots), k_run + k_cpu_time_slack);
+}
+
+TEST(callstack_signal_capture_test, late_signal_stands_for_all_the_periods_before_it)
+{
+    static constexpr auto k_run = std::chrono::milliseconds{ 50 };
+
+    const auto snapshots = snapshots_of(stream_during([] {
+        sigset_t all;
+        sigset_t previous;
+        ::sigfillset(&all);
+        ::pthread_sigmask(SIG_BLOCK, &all, &previous);
+        spin_for_cpu_time(k_run);
+        ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    }));
+
+    ASSERT_FALSE(snapshots.empty());
+    // Before and after the blocked time there may be a sample of its own.
+    EXPECT_LE(snapshots.size(), 3U);
+    const auto longest = std::ranges::max(snapshots, {}, &sampled_snapshot::cpu_time_ns);
+    const std::chrono::nanoseconds covered{ longest.cpu_time_ns };
+    EXPECT_GE(covered, k_run - k_cpu_time_slack);
+    EXPECT_LE(covered, k_run + k_cpu_time_slack);
 }
 
 TEST(callstack_signal_capture_test, sample_between_pop_rbp_and_ret_keeps_the_callers)

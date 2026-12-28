@@ -77,12 +77,6 @@ private:
     [[nodiscard]] snapshot_window& known_window(std::uint32_t    tid,
                                                 std::string_view record_name);
 
-    struct sample_key
-    {
-        std::uint64_t timestamp_ns = 0;
-        std::uint32_t tid          = 0;
-    };
-
     // The stack bytes before and after the words that the window holds.
     struct stack_edges
     {
@@ -90,7 +84,7 @@ private:
         std::span<const std::byte> tail;
     };
 
-    void hand_over(snapshot_window& window, sample_key sample, stack_edges edges,
+    void hand_over(snapshot_window& window, snapshot_record record, stack_edges edges,
                    record_handler_interface& handler);
 
     std::uint64_t m_next_seq = 0;

@@ -87,8 +87,9 @@ private:
 constexpr double      k_freq_hz = 1'000.0;
 constexpr std::size_t k_samples = 5;
 
-// So much CPU time is more periods of k_freq_hz than a ring holds samples.
-constexpr auto k_ring_fill_time = std::chrono::milliseconds{ 80 };
+// In so much CPU time a thread gets more samples than a ring holds, also from a kernel
+// that checks the timers only every 4 ms (CONFIG_HZ=250).
+constexpr auto k_ring_fill_time = std::chrono::milliseconds{ 400 };
 
 /// Has @p UsedBytes on its stack until the sampler has some samples.
 template <std::size_t UsedBytes>
@@ -465,8 +466,7 @@ constexpr std::size_t k_ring_wake_depth = k_ring_capacity / 4;
 void
 spin_until_the_ring_overflows()
 {
-    constexpr auto k_run = std::chrono::milliseconds{ 200 };
-    spin_for_cpu_time(k_run);
+    spin_for_cpu_time(k_ring_fill_time);
 }
 
 /// A sink that keeps the units. With fail_next it throws once, instead of keeping, and
@@ -482,7 +482,8 @@ struct test_sink
         }
         if(hold_next.exchange(false))
         {
-            constexpr auto k_hold = std::chrono::milliseconds{ 200 };
+            // Long enough for a thread that has a core for itself.
+            constexpr auto k_hold = k_ring_fill_time;
             std::this_thread::sleep_for(k_hold);
         }
         units.emplace_back(unit.begin(), unit.end());
@@ -647,7 +648,7 @@ ended_thread()
 void
 run_shortly(sampler& instance)
 {
-    constexpr auto k_run = std::chrono::milliseconds{ 5 };
+    constexpr auto k_run = std::chrono::milliseconds{ 20 };
 
     instance.register_thread(current_tid());
     spin_for_cpu_time(k_run);
@@ -703,24 +704,30 @@ pause_with_a_new_thread(sampler& instance, busy_threads& threads)
     const auto     attached      = instance.attached_threads() + 1;
 
     instance.pause();
-    EXPECT_TRUE(instance.is_paused());
     pause_window window{ .from = clocks::timeline::now_ns() };
     threads.add(instance);
     EXPECT_TRUE(wait_until([&] { return instance.attached_threads() == attached; }));
     std::this_thread::sleep_for(k_paused_time);
     window.until = clocks::timeline::now_ns();
     instance.resume();
-    EXPECT_FALSE(instance.is_paused());
     return window;
 }
 
-/// Waits until @p instance has many more samples.
+/// The condition that @p instance has many more samples than now.
+[[nodiscard]] auto
+more_samples_of(const sampler& instance)
+{
+    constexpr std::size_t k_more = 100;
+    return [&instance, wanted = instance.total_samples() + k_more] {
+        return instance.total_samples() >= wanted;
+    };
+}
+
+/// Waits until @p instance has many more samples, of other threads than this one.
 [[nodiscard]] bool
 wait_for_more_samples(const sampler& instance)
 {
-    constexpr std::size_t k_more = 100;
-    const auto            wanted = instance.total_samples() + k_more;
-    return wait_until([&] { return instance.total_samples() >= wanted; });
+    return wait_until(more_samples_of(instance));
 }
 
 /// The samples that the calling thread gets while it stops @p instance, in one run.
@@ -730,7 +737,7 @@ samples_in_stop(sampler& instance, test_sink& sink)
     sink.units.clear();
     instance.start();
     instance.register_thread(current_tid());
-    EXPECT_TRUE(wait_for_more_samples(instance));
+    EXPECT_TRUE(run_until(more_samples_of(instance)));
 
     const auto called_at = clocks::timeline::now_ns();
     instance.stop();
@@ -969,7 +976,7 @@ TEST_F(signal_capture_test_interface, detach_writes_the_samples_still_in_the_rin
 {
     m_capture.attach_tid(m_tid, 0);
     // The handler wakes wait() when the ring has this many samples.
-    ASSERT_TRUE(wait_until([this] { return m_capture.wait(0) == 1; }));
+    ASSERT_TRUE(run_until([this] { return m_capture.wait(0) == 1; }));
     m_capture.disable_all();
 
     const auto snapshots = detach_and_read();
@@ -1165,8 +1172,8 @@ TEST(callstack_sampler_test, paused_sampler_takes_no_samples_and_a_resumed_one_d
 {
     test_sink sink;
     sampler   instance{ config_for(sink) };
+    // Without effect: it does not run yet.
     instance.pause();
-    EXPECT_FALSE(instance.is_paused());
     instance.start();
     busy_threads threads{ instance, 1 };
     EXPECT_TRUE(wait_for_more_samples(instance));
@@ -1201,7 +1208,6 @@ TEST(callstack_sampler_test, sampler_stopped_while_paused_samples_and_pauses_aga
     sink.units.clear();
 
     instance.start();
-    EXPECT_FALSE(instance.is_paused());
     busy_threads threads{ instance, 1 };
     EXPECT_TRUE(wait_for_more_samples(instance));
     const auto window = pause_with_a_new_thread(instance, threads);

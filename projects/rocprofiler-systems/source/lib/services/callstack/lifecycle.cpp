@@ -3,7 +3,6 @@
 
 #include "services/callstack/lifecycle.hpp"
 #include "backends/posix/backend.hpp"
-#include "common/clocks.hpp"
 #include "common/static_object.hpp"
 #include "logger/debug.hpp"
 #include "services/callstack/display_name.hpp"
@@ -13,7 +12,6 @@
 
 #include <fmt/format.h>
 
-#include <cstdint>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -38,11 +36,6 @@ get_sampler()
     return owner == nullptr ? nullptr : owner->get();
 }
 
-// Set before the sampler is made, so it is valid whenever resume() finds a sampler. A
-// plain function pointer: like the sampler it is still there at process exit, which a
-// stored std::function would not be.
-on_resume_fn g_on_resume = nullptr;
-
 using posix = backends::posix::backend;
 
 // The process that the sampler runs in, set by setup().
@@ -50,12 +43,11 @@ posix::pid_type g_owner_pid = 0;
 }  // namespace
 
 void
-setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume, on_attach_fn on_attach)
+setup(double sample_freq_hz, sink_fn sink, on_attach_fn on_attach)
 {
     auto* instance = get_sampler();
     if(instance == nullptr)
     {
-        g_on_resume        = on_resume;
         auto cfg           = sampler::config{};
         cfg.sample_freq_hz = sample_freq_hz;
         cfg.sink           = std::move(sink);
@@ -71,8 +63,7 @@ setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume, on_attach_fn 
     }
     g_owner_pid = posix::current_pid();
     instance->start();
-    LOG_INFO("{}: sampling wall time (signal trigger) at {} Hz", k_display_name,
-             sample_freq_hz);
+    LOG_INFO("{}: sampling CPU time at {} Hz", k_display_name, sample_freq_hz);
 }
 
 void
@@ -85,20 +76,12 @@ pause() noexcept
 }
 
 void
-resume()
+resume() noexcept
 {
-    auto* instance = get_sampler();
-    if(instance == nullptr)
+    if(auto* instance = get_sampler())
     {
-        return;
+        instance->resume();
     }
-    if(instance->is_paused())
-    {
-        // Taken before re-arming, so every sample after the resume is later than this.
-        auto const resume_ns = clocks::timeline::now_ns();
-        g_on_resume(resume_ns);
-    }
-    instance->resume();
 }
 
 void

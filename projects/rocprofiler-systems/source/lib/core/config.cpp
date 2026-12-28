@@ -662,8 +662,6 @@ configure_rocm_tracing_settings(const std::shared_ptr<settings>& _config)
 // Settings read only by the timemory sampler; the call-stack sampler ignores them.
 constexpr auto k_timemory_only_sampling_settings = std::to_array<std::string_view>({
     env_vars::SAMPLING_TIDS,
-    env_vars::SAMPLING_CPUTIME_FREQ,
-    env_vars::SAMPLING_CPUTIME_DELAY,
     env_vars::SAMPLING_CPUTIME_TIDS,
     env_vars::SAMPLING_CPUTIME_SIGNAL,
     env_vars::SAMPLING_REALTIME_FREQ,
@@ -696,14 +694,12 @@ validate_callstack_sampling_settings()
         return;
     }
 
-    // The call-stack sampler's per-thread timers measure wall time: it has no CPU-time
-    // sampling yet.
-    if(get_setting_flag(env_vars::SAMPLING_CPUTIME))
+    if(get_setting_flag(env_vars::SAMPLING_REALTIME))
     {
         throw std::runtime_error(fmt::format(
-            "Error! {}=ON samples wall time only for now, but {} is enabled. Disable "
-            "it or turn {} off",
-            env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER, env_vars::SAMPLING_CPUTIME,
+            "Error! {}=ON samples CPU time only, but {} is enabled. Disable it or turn "
+            "{} off",
+            env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER, env_vars::SAMPLING_REALTIME,
             env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER));
     }
     if(get_setting_flag(env_vars::SAMPLING_OVERFLOW))
@@ -919,10 +915,8 @@ configure_settings(bool _init)
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER,
                               "Use the experimental call-stack sampler when "
-                              "ROCPROFSYS_USE_SAMPLING is enabled. Wall time only: "
-                              "it also interrupts sleeping threads, and poll() then "
-                              "fails with EINTR. Known issue: an application that uses "
-                              "RCCL can hang in ncclCommDestroy()",
+                              "ROCPROFSYS_USE_SAMPLING is enabled. CPU time only: a "
+                              "thread that sleeps or waits gets no samples",
                               false, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_THREAD_SAMPLING,

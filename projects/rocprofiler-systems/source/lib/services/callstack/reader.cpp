@@ -252,6 +252,17 @@ private:
     std::span<const std::byte> m_left;
 };
 
+/// Takes the fields that every snapshot record starts with.
+[[nodiscard]] snapshot_record
+take_record_start(body_cursor& cursor)
+{
+    snapshot_record record;
+    record.timestamp_ns = cursor.take<std::uint64_t>();
+    record.cpu_time_ns  = cursor.take<std::uint64_t>();
+    record.tid          = cursor.take<std::uint32_t>();
+    return record;
+}
+
 }  // namespace
 
 void
@@ -317,12 +328,11 @@ reader::dispatch(std::uint8_t type_byte, std::span<const std::byte> body,
 void
 reader::apply_full(std::span<const std::byte> body, record_handler_interface& handler)
 {
-    auto       cursor       = body_cursor{ "SNAPSHOT_FULL", body };
-    const auto timestamp_ns = cursor.take<std::uint64_t>();
-    const auto tid          = cursor.take<std::uint32_t>();
-    const auto stack_size   = cursor.take_stack_size();
+    auto       cursor     = body_cursor{ "SNAPSHOT_FULL", body };
+    const auto record     = take_record_start(cursor);
+    const auto stack_size = cursor.take_stack_size();
 
-    auto& window = m_windows[tid];
+    auto& window = m_windows[record.tid];
     for(auto& reg : window.regs)
     {
         reg = cursor.take<std::uint64_t>();
@@ -337,7 +347,7 @@ reader::apply_full(std::span<const std::byte> body, record_handler_interface& ha
     const auto head   = window.words.begin - addr;
     const auto words  = window.words.end - window.words.begin;
     window.put(window.words.begin, stack.data() + head, words);
-    hand_over(window, { .timestamp_ns = timestamp_ns, .tid = tid },
+    hand_over(window, record,
               { .head = stack.first(head), .tail = stack.subspan(head + words) },
               handler);
 }
@@ -345,12 +355,11 @@ reader::apply_full(std::span<const std::byte> body, record_handler_interface& ha
 void
 reader::apply_delta(std::span<const std::byte> body, record_handler_interface& handler)
 {
-    auto       cursor       = body_cursor{ "SNAPSHOT_DELTA", body };
-    const auto timestamp_ns = cursor.take<std::uint64_t>();
-    const auto tid          = cursor.take<std::uint32_t>();
-    const auto stack_size   = cursor.take_stack_size();
-    const auto reg_mask     = cursor.take<std::uint32_t>();
-    auto&      window       = known_window(tid, "SNAPSHOT_DELTA");
+    auto       cursor     = body_cursor{ "SNAPSHOT_DELTA", body };
+    const auto record     = take_record_start(cursor);
+    const auto stack_size = cursor.take_stack_size();
+    const auto reg_mask   = cursor.take<std::uint32_t>();
+    auto&      window     = known_window(record.tid, "SNAPSHOT_DELTA");
     if((reg_mask >> k_snapshot_reg_count) != 0)
     {
         malformed("SNAPSHOT_DELTA register mask {:#x} names more than {} registers",
@@ -370,7 +379,8 @@ reader::apply_delta(std::span<const std::byte> body, record_handler_interface& h
 
     // The words before `known` are either in a run or were in the previous stack.
     auto       known       = words.begin;
-    const auto check_known = [&previous, tid](std::uint64_t begin, std::uint64_t end) {
+    const auto check_known = [&previous, tid = record.tid](std::uint64_t begin,
+                                                           std::uint64_t end) {
         if(begin < end && (begin < previous.begin || end > previous.end))
         {
             malformed("SNAPSHOT_DELTA of thread {} leaves words of its stack out", tid);
@@ -396,25 +406,23 @@ reader::apply_delta(std::span<const std::byte> body, record_handler_interface& h
 
     window.stack_size = stack_size;
     window.words      = words;
-    hand_over(window, { .timestamp_ns = timestamp_ns, .tid = tid },
-              { .head = head, .tail = tail }, handler);
+    hand_over(window, record, { .head = head, .tail = tail }, handler);
 }
 
 void
 reader::apply_repeat(std::span<const std::byte> body, record_handler_interface& handler)
 {
-    auto       cursor       = body_cursor{ "SNAPSHOT_REPEAT", body };
-    const auto timestamp_ns = cursor.take<std::uint64_t>();
-    const auto tid          = cursor.take<std::uint32_t>();
+    auto       cursor = body_cursor{ "SNAPSHOT_REPEAT", body };
+    const auto record = take_record_start(cursor);
     cursor.check_end();
-    auto& window = known_window(tid, "SNAPSHOT_REPEAT");
+    auto& window = known_window(record.tid, "SNAPSHOT_REPEAT");
     if(window.words.end - window.words.begin != window.stack_size)
     {
         malformed("SNAPSHOT_REPEAT of thread {} after a stack of {} bytes that is not "
                   "whole words",
-                  tid, window.stack_size);
+                  record.tid, window.stack_size);
     }
-    hand_over(window, { .timestamp_ns = timestamp_ns, .tid = tid }, {}, handler);
+    hand_over(window, record, {}, handler);
 }
 
 snapshot_window&
@@ -429,7 +437,7 @@ reader::known_window(std::uint32_t tid, std::string_view record_name)
 }
 
 void
-reader::hand_over(snapshot_window& window, sample_key sample, stack_edges edges,
+reader::hand_over(snapshot_window& window, snapshot_record record, stack_edges edges,
                   record_handler_interface& handler)
 {
     m_stack.resize(window.stack_size);
@@ -438,12 +446,10 @@ reader::hand_over(snapshot_window& window, sample_key sample, stack_edges edges,
                window.words.end - window.words.begin);
     std::ranges::copy(edges.tail,
                       m_stack.end() - static_cast<std::ptrdiff_t>(edges.tail.size()));
-    handler.on_snapshot(
-        snapshot_record{ .timestamp_ns = sample.timestamp_ns,
-                         .tid          = sample.tid,
-                         .regs         = window.regs,
-                         .stack_addr   = stack_copy_begin(window.regs[k_slot_rsp]),
-                         .stack        = m_stack });
+    record.regs       = window.regs;
+    record.stack_addr = stack_copy_begin(window.regs[k_slot_rsp]);
+    record.stack      = m_stack;
+    handler.on_snapshot(record);
 }
 
 }  // namespace rocprofsys::services::callstack

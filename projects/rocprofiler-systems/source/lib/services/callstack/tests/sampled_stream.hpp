@@ -36,6 +36,7 @@ struct sampled_snapshot
 {
     std::uint32_t tid          = 0;
     std::uint64_t timestamp_ns = 0;
+    std::uint64_t cpu_time_ns  = 0;
     std::uint64_t stack_begin  = 0;
     std::uint64_t stack_size   = 0;
 };
@@ -55,6 +56,7 @@ snapshots_of(std::span<const std::vector<std::byte>> units)
         {
             snapshots.push_back({ .tid          = record.tid,
                                   .timestamp_ns = record.timestamp_ns,
+                                  .cpu_time_ns  = record.cpu_time_ns,
                                   .stack_begin  = record.stack_addr,
                                   .stack_size   = record.stack.size() });
         }
@@ -86,13 +88,14 @@ limit_the_time(unsigned seconds = k_child_time_limit_s)
     ::alarm(seconds);
 }
 
-/// Waits until @p condition holds. False after a timeout.
+inline constexpr auto k_wait_limit = std::chrono::seconds{ 20 };
+
+/// Waits until @p condition holds. False after k_wait_limit.
 template <typename Condition>
 [[nodiscard]] bool
 wait_until(Condition condition)
 {
-    constexpr auto k_timeout = std::chrono::seconds{ 20 };
-    const auto     deadline  = std::chrono::steady_clock::now() + k_timeout;
+    const auto deadline = std::chrono::steady_clock::now() + k_wait_limit;
     while(!condition())
     {
         if(std::chrono::steady_clock::now() >= deadline)
@@ -104,8 +107,24 @@ wait_until(Condition condition)
     return true;
 }
 
-/// CPU time of the calling thread. A wall-clock timer of a running thread fires at
-/// least as often as its period fits into it.
+/// As wait_until(), but the calling thread keeps running: for a condition that needs
+/// samples of it, which it does not get while it sleeps.
+template <typename Condition>
+[[nodiscard]] bool
+run_until(Condition condition)
+{
+    const auto deadline = std::chrono::steady_clock::now() + k_wait_limit;
+    while(!condition())
+    {
+        if(std::chrono::steady_clock::now() >= deadline)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// CPU time of the calling thread, the clock of its sample timer.
 [[nodiscard]] inline std::chrono::nanoseconds
 thread_cpu_time()
 {

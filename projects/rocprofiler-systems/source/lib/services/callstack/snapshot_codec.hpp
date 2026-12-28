@@ -11,10 +11,11 @@
  * Three record bodies, little-endian, without padding. The stack copy starts at a fixed
  * distance from the RSP register, see stack_copy_begin(), so its address is not stored.
  *
- *   full    u64 timestamp, u32 tid, u32 stack_size, u64 regs[18], u8 stack[stack_size]
- *   delta   u64 timestamp, u32 tid, u32 stack_size, u32 reg_mask, u64 changed regs,
- *           edge bytes, runs up to the end of the body
- *   repeat  u64 timestamp, u32 tid
+ *   full    u64 timestamp, u64 cpu_time, u32 tid, u32 stack_size, u64 regs[18],
+ *           u8 stack[stack_size]
+ *   delta   u64 timestamp, u64 cpu_time, u32 tid, u32 stack_size, u32 reg_mask,
+ *           u64 changed regs, edge bytes, runs up to the end of the body
+ *   repeat  u64 timestamp, u64 cpu_time, u32 tid
  *
  * The stack is compared by address in words of 8 bytes: RSP moves, but a word of an
  * outer frame stays where it is. A run is {u16 word index, u16 word count, words}; the
@@ -65,8 +66,10 @@ stack_copy_begin(std::uint64_t rsp) noexcept
 /// One snapshot as the reader rebuilds it. @ref stack is valid during the handler call.
 struct snapshot_record
 {
-    std::uint64_t                                   timestamp_ns = 0;
-    std::uint32_t                                   tid          = 0;
+    std::uint64_t timestamp_ns = 0;
+    /// See snapshot::cpu_time_ns.
+    std::uint64_t                                   cpu_time_ns = 0;
+    std::uint32_t                                   tid         = 0;
     std::array<std::uint64_t, k_snapshot_reg_count> regs{};
     std::uint64_t                                   stack_addr = 0;
     std::span<const std::byte>                      stack;
@@ -194,7 +197,7 @@ public:
             return encode_full(previous, tid, now, words);
         }
 
-        begin_body(now.timestamp_ns, tid);
+        begin_body(now, tid);
         put(now.stack_size);
         std::uint32_t reg_mask = 0;
         for(std::size_t i = 0; i < now.regs.size(); ++i)
@@ -236,10 +239,10 @@ public:
     }
 
     /// Body size of a repeat record.
-    static constexpr std::size_t k_repeat_body_bytes = 12;
+    static constexpr std::size_t k_repeat_body_bytes = 20;
     /// Body size of a full record without its stack.
     static constexpr std::size_t k_full_prefix_bytes =
-        16 + (k_snapshot_reg_count * sizeof(std::uint64_t));
+        24 + (k_snapshot_reg_count * sizeof(std::uint64_t));
 
 private:
     static constexpr std::size_t k_word       = word_range::k_word;
@@ -252,7 +255,7 @@ private:
     {
         // std::byte may alias any object.
         const auto* stack = reinterpret_cast<const std::byte*>(now.stack);
-        begin_body(now.timestamp_ns, tid);
+        begin_body(now, tid);
         put(now.stack_size);
         // std::byte may alias any object.
         put_bytes(reinterpret_cast<const std::byte*>(now.regs.data()),
@@ -274,10 +277,11 @@ private:
         window.words      = words;
     }
 
-    void begin_body(std::uint64_t timestamp_ns, std::uint32_t tid) noexcept
+    void begin_body(const snapshot& now, std::uint32_t tid) noexcept
     {
         m_cursor = m_body.data();
-        put(timestamp_ns);
+        put(now.timestamp_ns);
+        put(now.cpu_time_ns);
         put(tid);
     }
 

@@ -92,6 +92,8 @@ constinit ring_table g_ring_table;
 std::atomic<int>     g_wake_fd{ -1 };
 // Our own process id, for process_vm_readv(); getpid() is a system call.
 std::atomic<pid_t> g_own_pid{ 0 };
+// Period of the timers.
+std::atomic<std::uint64_t> g_period_ns{ 0 };
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 // NO THREAD_LOCALS ON THE SIGNAL PATH. This code is linked statically into
@@ -216,10 +218,19 @@ copy_stack(std::uint64_t rsp, std::uint8_t* target, std::size_t size) noexcept
     return above > 0 ? static_cast<std::uint32_t>(above) + k_snapshot_bytes_below_rsp : 0;
 }
 
+// CPU time that the signal @p info stands for. The kernel sends one signal for all the
+// periods that end before it can deliver it, for example during a long system call.
+std::uint64_t
+sampled_cpu_time(const siginfo_t& info) noexcept
+{
+    const auto periods = 1 + static_cast<std::uint64_t>(std::max(info.si_overrun, 0));
+    return periods * g_period_ns.load(std::memory_order_relaxed);
+}
+
 // Fills one ring slot from the interrupted context. Runs inside signal_handler
 // with the ring's table slot entered; see the audit at the top of this file.
 void
-capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
+capture_sample(snapshot_ring& ring, std::uint64_t stack_end, const siginfo_t& info,
                const void* ucontext) noexcept
 {
     snapshot* slot = ring.acquire();
@@ -230,6 +241,7 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
     }
 
     slot->timestamp_ns = clocks::timeline::now_ns();
+    slot->cpu_time_ns  = sampled_cpu_time(info);
 
     const auto* context = static_cast<const ucontext_t*>(ucontext);
     pack_regs(context, slot->regs);
@@ -288,7 +300,7 @@ signal_handler(int /*signo*/, siginfo_t* info, void* ucontext) noexcept
     {
         return;
     }
-    capture_sample(*ring, g_ring_table.stack_end(ticket), ucontext);
+    capture_sample(*ring, g_ring_table.stack_end(ticket), *info, ucontext);
     g_ring_table.leave(ticket);
 }
 
@@ -393,6 +405,17 @@ flush_pending_signal(int signal_no) noexcept
     (void) ::sigaction(signal_no, &capture, nullptr);
 }
 
+// The CPU-time clock of the thread @p tid. CLOCK_THREAD_CPUTIME_ID would be the clock of
+// the calling thread, and pthread_getcpuclockid(), which computes the same, needs a
+// pthread_t.
+clockid_t
+cpu_clock_of(pid_t tid) noexcept
+{
+    // CPUCLOCK_PERTHREAD_MASK | CPUCLOCK_SCHED of the kernel.
+    constexpr clockid_t k_cpu_time_of_a_thread = 6;
+    return (~tid << 3) | k_cpu_time_of_a_thread;
+}
+
 bool
 thread_has_exited(pid_t tid) noexcept
 {
@@ -438,6 +461,8 @@ signal_capture::signal_capture(double freq_hz)
     }
 
     g_own_pid.store(::getpid(), std::memory_order_relaxed);
+    g_period_ns.store(static_cast<std::uint64_t>(m_period.count()),
+                      std::memory_order_relaxed);
     check_stack_copy();
     g_wake_fd.store(m_wake_fd, std::memory_order_release);
 }
@@ -534,7 +559,7 @@ signal_capture::create_timer(pid_t tid, thread_state& thread)
     sev._sigev_un._tid        = tid;  // deliver to this specific kernel tid
     sev.sigev_value.sival_ptr = ring_table::to_signal_value(thread.ticket);
 
-    if(::timer_create(CLOCK_MONOTONIC, &sev, &thread.timer) == 0)
+    if(::timer_create(cpu_clock_of(tid), &sev, &thread.timer) == 0)
     {
         return true;
     }

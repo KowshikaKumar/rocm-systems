@@ -5,38 +5,40 @@
 
 #include "core/trace_cache/sample_type.hpp"
 
-#include <algorithm>
 #include <cstdint>
 #include <functional>
-#include <iterator>
 #include <memory>
-#include <span>
 #include <string>
 #include <vector>
 
 namespace rocprofsys::trace_cache
 {
-/**
- * @brief Calculates the start of the slice that ends at the current sample.
- *
- * The slice starts at the latest resume in (@p previous_ns, @p current_ns], if
- * there is such a resume, otherwise at @p previous_ns.
- *
- * @param resumes      Times sampling resumed in this process, ascending.
- * @param previous_ns  The thread's previous sample.
- * @param current_ns   The current sample.
- */
-[[nodiscard]] inline std::uint64_t
-slice_start(std::span<const std::uint64_t> resumes, std::uint64_t previous_ns,
-            std::uint64_t current_ns)
+/// When a sample was taken, and the CPU time that it stands for.
+struct sample_time
 {
-    auto const first_resume_after_current = std::ranges::upper_bound(resumes, current_ns);
-    if(first_resume_after_current == resumes.begin())
-    {
-        return previous_ns;  // no resume at or before current_ns
-    }
-    auto const latest_resume = *std::prev(first_resume_after_current);
-    return latest_resume > previous_ns ? latest_resume : previous_ns;
+    std::uint64_t timestamp_ns = 0;
+    std::uint64_t cpu_time_ns  = 0;
+};
+
+/**
+ * @brief Calculates the start of the slice that ends at the sample @p current.
+ *
+ * The slice starts at @p previous_ns when the thread ran all the time since then.
+ * Otherwise it is as long as the sample's CPU time, and the time before it stays empty:
+ * the thread waited, or sampling was paused.
+ *
+ * @param previous_ns  The thread's previous sample.
+ * @param current      The current sample.
+ * @param tick_ns      How late a sample can be (clocks::scheduler_tick). A shorter wait
+ *                     does not show.
+ */
+[[nodiscard]] constexpr std::uint64_t
+slice_start(std::uint64_t previous_ns, const sample_time& current, std::uint64_t tick_ns)
+{
+    auto const elapsed_ns = current.timestamp_ns - previous_ns;
+    return elapsed_ns <= current.cpu_time_ns + tick_ns
+               ? previous_ns
+               : current.timestamp_ns - current.cpu_time_ns;
 }
 
 /**
@@ -54,12 +56,12 @@ get_callstack_skipped_module_prefixes();
  * Feed the chunks of a single process in store order, starting with the first one.
  * The chunks hold raw snapshots; each is unwound here (dwarf_unwinder). Every sample
  * becomes one slice per frame, outermost frame first, from slice_start() to this sample;
- * a pause stays empty; a thread's first sample draws no slice; it only marks where the
- * thread's first slice starts. Frames are named by the call-stack sampler's symbolizer
- * (in-process, libdwfl), resolved against the modules loaded when the sample was taken;
- * an address it cannot name keeps "0x<address>". The call_stack JSON carries name, pc and
- * binary path, as the old sampler writes it. Frames whose module file name starts with
- * one of the given prefixes are left out; the frames around them stay.
+ * a wait or a pause stays empty; a thread's first sample draws no slice; it only marks
+ * where the thread's first slice starts. Frames are named by the call-stack sampler's
+ * symbolizer (in-process, libdwfl), resolved against the modules loaded when the sample
+ * was taken; an address it cannot name keeps "0x<address>". The call_stack JSON carries
+ * name, pc and binary path, as the old sampler writes it. Frames whose module file name
+ * starts with one of the given prefixes are left out; the frames around them stay.
  */
 class callstack_decoder
 {
@@ -71,12 +73,9 @@ public:
      * @param on_slice                Receives each slice.
      * @param skipped_module_prefixes Frames whose module file name starts with one of
      *                                these are left out; empty keeps every frame.
-     * @param sampling_resumes        Timestamps of sampling resumed in this process,
-     *                                in ascending order.
      */
-    callstack_decoder(on_slice_fn                on_slice,
-                      std::vector<std::string>   skipped_module_prefixes,
-                      std::vector<std::uint64_t> sampling_resumes);
+    callstack_decoder(on_slice_fn              on_slice,
+                      std::vector<std::string> skipped_module_prefixes);
     ~callstack_decoder();
 
     callstack_decoder(const callstack_decoder&)            = delete;
