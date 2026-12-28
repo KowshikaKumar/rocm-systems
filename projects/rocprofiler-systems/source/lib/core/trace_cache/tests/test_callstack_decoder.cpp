@@ -314,19 +314,19 @@ TEST_F(callstack_decoder_test_interface, threads_are_independent)
 
 TEST_F(callstack_decoder_test_interface, a_wait_stays_empty)
 {
-    // Longer than a tick of any kernel (at most 10 ms).
-    constexpr std::uint64_t k_cpu_time = 20'000'000;
-    constexpr std::uint64_t k_wait     = 50'000'000;
-    constexpr std::uint64_t k_first    = k_t1000 + k_cpu_time;
-    constexpr std::uint64_t k_second   = k_first + k_cpu_time;
-    constexpr std::uint64_t k_third    = k_second + k_wait + k_cpu_time;
-    constexpr std::uint64_t k_fourth   = k_third + (3 * k_cpu_time);
+    constexpr std::uint64_t k_cpu_time = 3'000'000;
+    // Shorter than a tick of any kernel (at least 1 ms): it shows too.
+    constexpr std::uint64_t k_wait   = 500'000;
+    constexpr std::uint64_t k_first  = k_t1000 + k_cpu_time;
+    constexpr std::uint64_t k_second = k_first + k_cpu_time;
+    constexpr std::uint64_t k_third  = k_second + k_wait + k_cpu_time;
+    constexpr std::uint64_t k_fourth = k_third + (3 * k_cpu_time);
     build();
 
     m_stream.snapshot(k_tid, k_first, k_address, k_cpu_time);
     m_stream.snapshot(k_tid, k_second, k_address, k_cpu_time);
     m_stream.snapshot(k_tid, k_third, k_address, k_cpu_time);
-    // One sample for three periods.
+    // A late sample.
     m_stream.snapshot(k_tid, k_fourth, k_address, 3 * k_cpu_time);
 
     EXPECT_THAT(times_of(decode()),

@@ -8,7 +8,8 @@
 // =========================== ASYNC-SIGNAL-SAFETY ===========================
 // signal_handler() and everything it calls must use ONLY async-signal-safe
 // operations. The audited handler does exactly:
-//   * clocks::timeline::now_ns(): clock_gettime -- AS-safe (vDSO/syscall)
+//   * clocks::timeline::now_ns() and clocks::thread_cpu::now():
+//     clock_gettime (vDSO/syscall)                                    -- AS-safe
 //   * plain reads of siginfo_t and ucontext_t                         -- AS-safe
 //   * atomic operations on the ring table + relaxed/acquire/release
 //     atomics on the per-thread ring                                  -- AS-safe
@@ -92,8 +93,6 @@ constinit ring_table g_ring_table;
 std::atomic<int>     g_wake_fd{ -1 };
 // Our own process id, for process_vm_readv(); getpid() is a system call.
 std::atomic<pid_t> g_own_pid{ 0 };
-// Period of the timers.
-std::atomic<std::uint64_t> g_period_ns{ 0 };
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 // NO THREAD_LOCALS ON THE SIGNAL PATH. This code is linked statically into
@@ -218,30 +217,23 @@ copy_stack(std::uint64_t rsp, std::uint8_t* target, std::size_t size) noexcept
     return above > 0 ? static_cast<std::uint32_t>(above) + k_snapshot_bytes_below_rsp : 0;
 }
 
-// CPU time that the signal @p info stands for. The kernel sends one signal for all the
-// periods that end before it can deliver it, for example during a long system call.
-std::uint64_t
-sampled_cpu_time(const siginfo_t& info) noexcept
-{
-    const auto periods = 1 + static_cast<std::uint64_t>(std::max(info.si_overrun, 0));
-    return periods * g_period_ns.load(std::memory_order_relaxed);
-}
-
 // Fills one ring slot from the interrupted context. Runs inside signal_handler
 // with the ring's table slot entered; see the audit at the top of this file.
 void
-capture_sample(snapshot_ring& ring, std::uint64_t stack_end, const siginfo_t& info,
+capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
                const void* ucontext) noexcept
 {
     snapshot* slot = ring.acquire();
     if(slot == nullptr)
     {
-        // Ring full -- acquire() already bumped the lost counter.
+        // Ring full -- acquire() already bumped the lost counter. Do not take the CPU
+        // time before this return: the next sample that gets a slot then covers it.
         return;
     }
 
     slot->timestamp_ns = clocks::timeline::now_ns();
-    slot->cpu_time_ns  = sampled_cpu_time(info);
+    slot->cpu_time_ns =
+        static_cast<std::uint64_t>(ring.take_cpu_time(clocks::thread_cpu::now()).count());
 
     const auto* context = static_cast<const ucontext_t*>(ucontext);
     pack_regs(context, slot->regs);
@@ -300,7 +292,7 @@ signal_handler(int /*signo*/, siginfo_t* info, void* ucontext) noexcept
     {
         return;
     }
-    capture_sample(*ring, g_ring_table.stack_end(ticket), *info, ucontext);
+    capture_sample(*ring, g_ring_table.stack_end(ticket), ucontext);
     g_ring_table.leave(ticket);
 }
 
@@ -461,8 +453,6 @@ signal_capture::signal_capture(double freq_hz)
     }
 
     g_own_pid.store(::getpid(), std::memory_order_relaxed);
-    g_period_ns.store(static_cast<std::uint64_t>(m_period.count()),
-                      std::memory_order_relaxed);
     check_stack_copy();
     g_wake_fd.store(m_wake_fd, std::memory_order_release);
 }
@@ -489,7 +479,7 @@ signal_capture::~signal_capture()
 }
 
 void
-signal_capture::arm_timer(timer_t timer) const noexcept
+signal_capture::arm_timer(pid_t tid, const thread_state& thread) const noexcept
 {
     const auto period_ns = static_cast<std::uint64_t>(m_period.count());
 
@@ -498,7 +488,9 @@ signal_capture::arm_timer(timer_t timer) const noexcept
     its.it_interval.tv_nsec = static_cast<long>(period_ns % k_ns_per_sec);
     its.it_value            = its.it_interval;
 
-    (void) ::timer_settime(timer, 0, &its, nullptr);
+    // Before the timer runs: its first signal already needs the base.
+    thread.ring->set_cpu_time_base(clocks::thread_cpu::now_of(cpu_clock_of(tid)));
+    (void) ::timer_settime(thread.timer, 0, &its, nullptr);
 }
 
 void
@@ -533,7 +525,7 @@ signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
 
     if(m_armed)
     {
-        arm_timer(thread.timer);
+        arm_timer(tid, thread);
     }
 }
 
@@ -707,9 +699,9 @@ void
 signal_capture::enable_all() noexcept
 {
     m_armed = true;
-    for(auto& [tid, thread] : m_timers)
+    for(const auto& [tid, thread] : m_timers)
     {
-        arm_timer(thread.timer);
+        arm_timer(tid, thread);
     }
 }
 

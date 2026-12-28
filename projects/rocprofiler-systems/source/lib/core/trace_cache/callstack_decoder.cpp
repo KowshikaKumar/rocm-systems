@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/trace_cache/callstack_decoder.hpp"
-#include "common/clocks.hpp"
 #include "common/path.hpp"
 #include "core/config.hpp"
 #include "core/trace_cache/sample_type.hpp"
@@ -112,12 +111,9 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
                      const std::vector<std::uint64_t>& frames)
     {
         auto const timestamp_ns = sample.timestamp_ns;
-        auto const [previous, is_first] =
-            previous_timestamp.try_emplace(tid, timestamp_ns);
-        auto const previous_ns = std::exchange(previous->second, timestamp_ns);
-        // The first sample has no previous one: its CPU time alone gives the start.
-        auto const start = is_first ? timestamp_ns - sample.cpu_time_ns
-                                    : slice_start(previous_ns, sample, tick_ns);
+        // A thread's first sample finds 0 here.
+        auto const previous_ns = std::exchange(previous_timestamp[tid], timestamp_ns);
+        auto const start       = slice_start(previous_ns, sample);
 
         symbolize(frames, timestamp_ns);
 
@@ -185,10 +181,8 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
                                    });
     }
 
-    on_slice_fn              on_slice;
-    std::vector<std::string> skipped_module_prefixes;
-    std::uint64_t            tick_ns =
-        static_cast<std::uint64_t>(clocks::scheduler_tick::period().count());
+    on_slice_fn                 on_slice;
+    std::vector<std::string>    skipped_module_prefixes;
     services::callstack::reader reader;
     // Modules loaded over time, from the stream's maps records.
     services::callstack::module_map          modules;

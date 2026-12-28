@@ -1001,8 +1001,8 @@ TEST_F(rocpd_processor_test_interface, each_sampled_thread_gets_its_own_track)
 
 TEST_F(rocpd_processor_test_interface, region_after_a_wait_covers_only_the_cpu_time)
 {
-    // Longer than a tick of any kernel (at most 10 ms).
-    constexpr std::uint64_t k_wait = 50'000'000;
+    // Shorter than a tick of any kernel (at least 1 ms): it shows too.
+    constexpr std::uint64_t k_wait = 500'000;
     prepare({});
     rocprofsys::trace_cache::testing::stream_writer stream;
 

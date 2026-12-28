@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "common/clocks.hpp"
 #include "services/callstack/dl_module_watcher.hpp"
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/module_map.hpp"
@@ -30,6 +31,7 @@
 #include <new>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <linux/bpf_common.h>
@@ -146,6 +148,39 @@ address_of(const void* pointer)
     return reinterpret_cast<std::uint64_t>(pointer);
 }
 
+/// Samples the calling thread, from the construction to finish().
+class own_thread_capture
+{
+public:
+    explicit own_thread_capture(double freq_hz)
+    : m_capture{ freq_hz }
+    {
+        m_capture.attach_tid(current_tid(), 0);
+    }
+
+    void pause() { m_capture.disable_all(); }
+    void resume() { m_capture.enable_all(); }
+    void drain() { m_capture.drain_into(*m_pipeline); }
+
+    /// Ends the sampling. @return The stream of all the samples.
+    [[nodiscard]] stream_units finish()
+    {
+        m_capture.disable_all();
+        m_capture.detach_tid(current_tid(), *m_pipeline);
+        m_pipeline->finalize();
+        return std::move(m_units);
+    }
+
+private:
+    stream_units   m_units;
+    signal_capture m_capture;
+    // On the heap: it holds a large buffer.
+    std::unique_ptr<streaming_pipeline> m_pipeline = std::make_unique<streaming_pipeline>(
+        streaming_pipeline::config{ .sink = [this](std::span<const std::byte> unit) {
+            m_units.emplace_back(unit.begin(), unit.end());
+        } });
+};
+
 /// The stream of the calling thread's samples while it does @p run. @p before, if given,
 /// runs first and is sampled too: the slots of the ring then hold old data when @p run
 /// starts.
@@ -153,27 +188,17 @@ template <typename Run>
 [[nodiscard]] stream_units
 stream_during(Run run, const std::function<void()>& before = nullptr)
 {
-    stream_units   units;
-    signal_capture capture{ k_freq_hz };
-    // On the heap: it holds a large buffer.
-    const auto pipeline = std::make_unique<streaming_pipeline>(
-        streaming_pipeline::config{ .sink = [&units](std::span<const std::byte> unit) {
-            units.emplace_back(unit.begin(), unit.end());
-        } });
-    capture.attach_tid(current_tid(), 0);
+    own_thread_capture capture{ k_freq_hz };
     if(before)
     {
         before();
         // Frees the slots that it filled.
-        capture.disable_all();
-        capture.drain_into(*pipeline);
-        capture.enable_all();
+        capture.pause();
+        capture.drain();
+        capture.resume();
     }
     run();
-    capture.disable_all();
-    capture.detach_tid(current_tid(), *pipeline);
-    pipeline->finalize();
-    return units;
+    return capture.finish();
 }
 
 /// The samples of the calling thread while it does @p run, those with an instruction
@@ -552,7 +577,7 @@ struct success_or_no_filter
 
 /// The CPU time that @p snapshots stand for.
 [[nodiscard]] std::chrono::nanoseconds
-sampled_cpu_time(const std::vector<sampled_snapshot>& snapshots)
+sampled_cpu_time(std::span<const sampled_snapshot> snapshots)
 {
     std::chrono::nanoseconds sum{ 0 };
     for(const auto& snapshot : snapshots)
@@ -565,6 +590,14 @@ sampled_cpu_time(const std::vector<sampled_snapshot>& snapshots)
 /// What a sampled time may differ from the time used: the last period, one tick of a
 /// kernel with CONFIG_HZ=100, and the time around the run.
 constexpr auto k_cpu_time_slack = std::chrono::milliseconds{ 15 };
+
+/// The first of @p snapshots that was taken at @p timestamp_ns or later.
+[[nodiscard]] auto
+first_since(const std::vector<sampled_snapshot>& snapshots, std::uint64_t timestamp_ns)
+{
+    return std::ranges::lower_bound(snapshots, timestamp_ns, {},
+                                    &sampled_snapshot::timestamp_ns);
+}
 
 /// The eventfds of the process.
 [[nodiscard]] std::ptrdiff_t
@@ -669,26 +702,65 @@ TEST(callstack_signal_capture_test, samples_stand_for_the_cpu_time_of_a_busy_thr
     EXPECT_LE(sampled_cpu_time(snapshots), k_run + k_cpu_time_slack);
 }
 
-TEST(callstack_signal_capture_test, late_signal_stands_for_all_the_periods_before_it)
+TEST(callstack_signal_capture_test, late_sample_has_the_exact_cpu_time_before_it)
 {
-    static constexpr auto k_run = std::chrono::milliseconds{ 50 };
+    // A period of 100 ms. The run ends half a period after the second one, so that whole
+    // periods are far from its time.
+    constexpr double k_low_freq_hz = 10.0;
+    constexpr auto   k_run         = std::chrono::milliseconds{ 250 };
 
-    const auto snapshots = snapshots_of(stream_during([] {
-        sigset_t all;
-        sigset_t previous;
-        ::sigfillset(&all);
-        ::pthread_sigmask(SIG_BLOCK, &all, &previous);
-        spin_for_cpu_time(k_run);
-        ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
-    }));
+    own_thread_capture capture{ k_low_freq_hz };
+    sigset_t           all;
+    sigset_t           previous;
+    ::sigfillset(&all);
+    ::pthread_sigmask(SIG_BLOCK, &all, &previous);
+    spin_for_cpu_time(k_run);
+    ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    const auto snapshots = snapshots_of(capture.finish());
 
-    ASSERT_FALSE(snapshots.empty());
-    // Before and after the blocked time there may be a sample of its own.
-    EXPECT_LE(snapshots.size(), 3U);
-    const auto longest = std::ranges::max(snapshots, {}, &sampled_snapshot::cpu_time_ns);
-    const std::chrono::nanoseconds covered{ longest.cpu_time_ns };
-    EXPECT_GE(covered, k_run - k_cpu_time_slack);
-    EXPECT_LE(covered, k_run + k_cpu_time_slack);
+    ASSERT_EQ(snapshots.size(), 1U);
+    EXPECT_GE(sampled_cpu_time(snapshots), k_run);
+    EXPECT_LE(sampled_cpu_time(snapshots), k_run + k_cpu_time_slack);
+}
+
+TEST(callstack_signal_capture_test, first_sample_after_a_pause_has_no_cpu_time_of_it)
+{
+    // Much longer than a sample can be late.
+    constexpr auto k_run_while_paused = std::chrono::milliseconds{ 100 };
+    constexpr auto k_run_after        = std::chrono::milliseconds{ 50 };
+
+    own_thread_capture capture{ k_freq_hz };
+    capture.pause();
+    spin_for_cpu_time(k_run_while_paused);
+    const auto resumed_ns = clocks::timeline::now_ns();
+    capture.resume();
+    spin_for_cpu_time(k_run_after);
+    const auto snapshots = snapshots_of(capture.finish());
+
+    const auto first = first_since(snapshots, resumed_ns);
+    ASSERT_NE(first, snapshots.end());
+    EXPECT_LT(std::chrono::nanoseconds{ first->cpu_time_ns }, k_run_while_paused);
+}
+
+TEST(callstack_signal_capture_test, first_sample_after_lost_ones_has_their_cpu_time)
+{
+    // The ring is full long before the end, also with a tick of 10 ms (CONFIG_HZ=100).
+    constexpr auto k_run       = std::chrono::milliseconds{ 800 };
+    constexpr auto k_run_after = std::chrono::milliseconds{ 50 };
+
+    own_thread_capture capture{ k_freq_hz };
+    spin_for_cpu_time(k_run);
+    const auto drained_ns = clocks::timeline::now_ns();
+    capture.drain();
+    spin_for_cpu_time(k_run_after);
+    const auto snapshots = snapshots_of(capture.finish());
+
+    const auto first = first_since(snapshots, drained_ns);
+    ASSERT_NE(first, snapshots.end());
+    const auto kept = sampled_cpu_time({ snapshots.begin(), first });
+    // More is lost than a late sample can have.
+    ASSERT_LT(kept, k_run - k_cpu_time_slack);
+    EXPECT_GE(std::chrono::nanoseconds{ first->cpu_time_ns }, k_run - kept);
 }
 
 TEST(callstack_signal_capture_test, sample_between_pop_rbp_and_ret_keeps_the_callers)

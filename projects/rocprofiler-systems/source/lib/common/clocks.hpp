@@ -53,22 +53,12 @@ now() noexcept
 {
     return detail::read(CLOCK_THREAD_CPUTIME_ID);
 }
-}  // namespace rocprofsys::inline common::clocks::thread_cpu
 
-namespace rocprofsys::inline common::clocks::scheduler_tick
-{
-/// Time between two ticks of the kernel's scheduler (1 / CONFIG_HZ): a timer that
-/// measures CPU time is late by up to this time. Zero if the kernel does not tell.
+/// The same for the thread that the CPU-time clock @p thread_clock belongs to; zero if
+/// that thread has ended.
 [[nodiscard]] inline std::chrono::nanoseconds
-period() noexcept
+now_of(clockid_t thread_clock) noexcept
 {
-    timespec specs = {};
-    // The coarse clock advances once per tick.
-    if(clock_getres(CLOCK_MONOTONIC_COARSE, &specs) != 0)
-    {
-        return std::chrono::nanoseconds::zero();
-    }
-    return std::chrono::seconds{ specs.tv_sec } +
-           std::chrono::nanoseconds{ specs.tv_nsec };
+    return detail::read(thread_clock);
 }
-}  // namespace rocprofsys::inline common::clocks::scheduler_tick
+}  // namespace rocprofsys::inline common::clocks::thread_cpu

@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -51,8 +52,8 @@ struct snapshot
 {
     /** Sample timestamp in nanoseconds of the timeline clock. */
     std::uint64_t timestamp_ns = 0;
-    /** CPU time that the sample stands for: what the thread used since the last one, in
-     * whole periods of its timer. */
+    /** CPU time that the thread used since its previous sample, or since its timer was
+     * started. */
     std::uint64_t cpu_time_ns = 0;
     /** Base address of the captured stack slab in the thread VAS: stack_copy_begin() of
      * the interrupted RSP. */
@@ -225,9 +226,39 @@ public:
         return m_lost.load(std::memory_order_relaxed);
     }
 
+    /**
+     * @brief Let the next sample count its CPU time from @p now on.
+     *
+     * Worker, before it starts the timer of the thread.
+     *
+     * @param now CPU time that the sampled thread has used so far.
+     */
+    void set_cpu_time_base(std::chrono::nanoseconds now) noexcept
+    {
+        m_cpu_time_base.store(now, std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief CPU time from the base to @p now, which becomes the base.
+     *
+     * ASYNC-SIGNAL-SAFE. Only for a sample that has a slot: the time of a lost sample
+     * then stays for the next one.
+     *
+     * @param now CPU time that the sampled thread has used so far.
+     * @return 0 when the base is later than @p now: the worker has set it after the
+     *         handler read the clock.
+     */
+    [[nodiscard]] std::chrono::nanoseconds take_cpu_time(
+        std::chrono::nanoseconds now) noexcept
+    {
+        const auto base = m_cpu_time_base.exchange(now, std::memory_order_relaxed);
+        return std::max(now - base, std::chrono::nanoseconds::zero());
+    }
+
 private:
     static constexpr std::size_t k_slots_per_word = 64;
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    static_assert(std::atomic<std::chrono::nanoseconds>::is_always_lock_free);
 
     // The stack copies of all slots in one mapping. Not zeroed and not touched: a page
     // costs memory from its first use on.
@@ -279,7 +310,14 @@ private:
     std::atomic<std::size_t>   m_head{ 0 };
     std::atomic<std::size_t>   m_tail{ 0 };
     std::atomic<std::uint64_t> m_lost{ 0 };
-    std::vector<snapshot>      m_slots;
+    // The sampled thread's CPU time at its last sample, or at the start of its timer.
+    // Relaxed order is enough: no other data is published with it, and a single exchange
+    // reads and replaces it. The timer is started by a system call after the store, and
+    // only then sends signals.
+    std::atomic<std::chrono::nanoseconds> m_cpu_time_base{
+        std::chrono::nanoseconds::zero()
+    };
+    std::vector<snapshot> m_slots;
     // Slot numbers of the committed samples, oldest at the tail.
     std::vector<std::uint32_t> m_order;
     // One bit per slot, set while the slot is free.

@@ -5,6 +5,7 @@
 
 #include "core/trace_cache/sample_type.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -13,7 +14,7 @@
 
 namespace rocprofsys::trace_cache
 {
-/// When a sample was taken, and the CPU time that it stands for.
+/// When a sample was taken, and the CPU time that its thread used since the previous one.
 struct sample_time
 {
     std::uint64_t timestamp_ns = 0;
@@ -23,22 +24,19 @@ struct sample_time
 /**
  * @brief Calculates the start of the slice that ends at the sample @p current.
  *
- * The slice starts at @p previous_ns when the thread ran all the time since then.
- * Otherwise it is as long as the sample's CPU time, and the time before it stays empty:
- * the thread waited, or sampling was paused.
+ * The slice is as long as the sample's CPU time. The time between it and the previous
+ * sample stays empty: the thread waited, or sampling was paused.
  *
- * @param previous_ns  The thread's previous sample.
+ * It never starts before the previous sample. The sampler reads the two clocks one after
+ * the other, so the CPU time can be slightly longer than the time between the samples.
+ *
+ * @param previous_ns  The thread's previous sample, 0 for its first one.
  * @param current      The current sample.
- * @param tick_ns      How late a sample can be (clocks::scheduler_tick). A shorter wait
- *                     does not show.
  */
 [[nodiscard]] constexpr std::uint64_t
-slice_start(std::uint64_t previous_ns, const sample_time& current, std::uint64_t tick_ns)
+slice_start(std::uint64_t previous_ns, const sample_time& current)
 {
-    auto const elapsed_ns = current.timestamp_ns - previous_ns;
-    return elapsed_ns <= current.cpu_time_ns + tick_ns
-               ? previous_ns
-               : current.timestamp_ns - current.cpu_time_ns;
+    return std::max(previous_ns, current.timestamp_ns - current.cpu_time_ns);
 }
 
 /**
@@ -56,8 +54,7 @@ get_callstack_skipped_module_prefixes();
  * Feed the chunks of a single process in store order, starting with the first one.
  * The chunks hold raw snapshots; each is unwound here (dwarf_unwinder). Every sample
  * becomes one slice per frame, outermost frame first, from slice_start() to this sample;
- * a wait or a pause stays empty. A thread's first sample has no previous one: its slice
- * is as long as its CPU time. Frames are named by the call-stack sampler's symbolizer
+ * a wait or a pause stays empty. Frames are named by the call-stack sampler's symbolizer
  * (in-process, libdwfl), resolved against the modules loaded when the sample was taken;
  * an address it cannot name keeps "0x<address>". The call_stack JSON carries name, pc
  * and binary path, as the old sampler writes it. Frames whose module file name starts

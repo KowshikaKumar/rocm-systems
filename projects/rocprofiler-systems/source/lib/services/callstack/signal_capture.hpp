@@ -17,8 +17,9 @@
  * Clock: each timer measures the CPU time of its thread, in user and kernel mode. A
  * thread that sleeps or waits gets no signal, so its system call is not interrupted. The
  * kernel checks these timers once per scheduler tick (1 / CONFIG_HZ), so a thread gets
- * at most CONFIG_HZ samples per second; each sample says how many periods it stands for
- * (snapshot::cpu_time_ns). The handler stamps the samples with CLOCK_BOOTTIME.
+ * at most CONFIG_HZ samples per second, and a sample can be late. Each sample has the
+ * CPU time since the previous one (snapshot::cpu_time_ns), read from the clock of the
+ * thread. The handler stamps the samples with CLOCK_BOOTTIME.
  *
  * drain_into hands each snapshot (saved GPRs + stack copy + stack base) to the
  * streaming pipeline, which writes it raw; nothing is unwound here.
@@ -159,7 +160,8 @@ public:
     /** @brief Disarm every per-thread timer (best-effort); rings stay allocated. */
     void disable_all() noexcept;
 
-    /** @brief Re-arm every per-thread timer at the configured frequency. */
+    /** @brief Re-arm every per-thread timer at the configured frequency. No sample has
+     * the CPU time that a thread used while its timer was off. */
     void enable_all() noexcept;
 
     /**
@@ -192,9 +194,6 @@ public:
     }
 
 private:
-    /** Arm @p timer at the configured frequency. */
-    void arm_timer(timer_t timer) const noexcept;
-
     /** Per-attached-tid state (handler reads the ring*). */
     struct thread_state
     {
@@ -205,6 +204,10 @@ private:
         // Last snapshot written for the thread; made on the first one.
         std::unique_ptr<snapshot_window> window;
     };
+
+    /** Arm the timer of @p tid at the configured frequency. Its next sample counts the
+     * CPU time from here on. */
+    void arm_timer(pid_t tid, const thread_state& thread) const noexcept;
 
     std::chrono::nanoseconds                m_period;
     int                                     m_wake_fd = -1;

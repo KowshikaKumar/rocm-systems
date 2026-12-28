@@ -6,16 +6,16 @@
 #include <chrono>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <pthread.h>
 #include <ratio>
 #include <thread>
 #include <time.h>
 
 namespace
 {
-namespace detail         = rocprofsys::common::clocks::detail;
-namespace scheduler_tick = rocprofsys::common::clocks::scheduler_tick;
-namespace thread_cpu     = rocprofsys::common::clocks::thread_cpu;
-namespace timeline       = rocprofsys::common::clocks::timeline;
+namespace detail     = rocprofsys::common::clocks::detail;
+namespace thread_cpu = rocprofsys::common::clocks::thread_cpu;
+namespace timeline   = rocprofsys::common::clocks::timeline;
 
 // The kernel rejects positive clock IDs past its last static clock with EINVAL.
 constexpr clockid_t k_invalid_clock_id = 1'000;
@@ -63,13 +63,6 @@ TEST(timeline_clock_test, reads_the_timeline_clock)
     EXPECT_LE(now_ns, after_ns);
 }
 
-TEST(scheduler_tick_test, period_is_that_of_a_kernel_configuration)
-{
-    // CONFIG_HZ is 100, 250, 300 or 1000 on x86_64.
-    EXPECT_GE(scheduler_tick::period(), std::chrono::milliseconds{ 1 });
-    EXPECT_LE(scheduler_tick::period(), std::chrono::milliseconds{ 10 });
-}
-
 TEST(thread_cpu_test, never_decreases)
 {
     const auto earlier = thread_cpu::now();
@@ -96,4 +89,21 @@ TEST(thread_cpu_test, counts_only_the_calling_thread)
     new_thread.join();
 
     EXPECT_LT(new_thread_time, spinning_thread_time);
+}
+
+TEST(thread_cpu_test, reads_the_clock_of_another_thread)
+{
+    clockid_t this_thread{};
+    ASSERT_EQ(pthread_getcpuclockid(pthread_self(), &this_thread), 0);
+    spin_for(k_spin_time);
+
+    const auto  before = thread_cpu::now();
+    auto        read   = std::chrono::nanoseconds::zero();
+    std::thread new_thread{ [&read, this_thread] {
+        read = thread_cpu::now_of(this_thread);
+    } };
+    new_thread.join();
+
+    EXPECT_GE(read, before);
+    EXPECT_LE(read, thread_cpu::now());
 }

@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -23,6 +24,8 @@ namespace rocprofsys::services::callstack
 {
 namespace
 {
+using namespace std::chrono_literals;
+
 constexpr std::size_t   k_capacity    = 128;  // two words of the mask of free slots
 constexpr std::uint32_t k_stack_bytes = 4096;
 
@@ -214,6 +217,26 @@ TEST_F(snapshot_ring_test_interface, commit_returns_the_number_of_waiting_sample
     m_ring.consume();
     ASSERT_NE(m_ring.acquire(), nullptr);
     EXPECT_EQ(m_ring.commit(), 2U);
+}
+
+TEST_F(snapshot_ring_test_interface,
+       cpu_time_counts_from_the_base_and_then_from_each_call)
+{
+    m_ring.set_cpu_time_base(10us);
+
+    EXPECT_EQ(m_ring.take_cpu_time(15us), 5us);
+    EXPECT_EQ(m_ring.take_cpu_time(17us), 2us);
+
+    m_ring.set_cpu_time_base(30us);
+    EXPECT_EQ(m_ring.take_cpu_time(31us), 1us);
+}
+
+TEST_F(snapshot_ring_test_interface, base_later_than_the_reading_gives_no_cpu_time)
+{
+    m_ring.set_cpu_time_base(20us);
+
+    EXPECT_EQ(m_ring.take_cpu_time(15us), 0us);
+    EXPECT_EQ(m_ring.take_cpu_time(18us), 3us);
 }
 
 TEST_F(snapshot_ring_test_interface, forked_child_has_no_memory_for_the_stack_copies)
