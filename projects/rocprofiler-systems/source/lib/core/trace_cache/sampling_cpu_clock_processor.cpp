@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/trace_cache/sampling_cpu_clock_processor.hpp"
+#include "core/trace_cache/call_tree_output.hpp"
+#include "core/trace_cache/sample_type.hpp"
 #include "logger/debug.hpp"
 
 #include <string>
+#include <sys/types.h>
 #include <utility>
 #include <vector>
 

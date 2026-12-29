@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/sampling_cpu_clock_report.hpp"
+#include "core/call_tree_report.hpp"
 
 #include <algorithm>
 #include <cstddef>

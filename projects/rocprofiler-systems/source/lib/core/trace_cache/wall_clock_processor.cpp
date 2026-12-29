@@ -4,6 +4,7 @@
 #include "core/trace_cache/wall_clock_processor.hpp"
 #include "core/agent_manager.hpp"
 #include "core/demangler.hpp"
+#include "core/trace_cache/call_tree_output.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "core/wall_clock_report.hpp"

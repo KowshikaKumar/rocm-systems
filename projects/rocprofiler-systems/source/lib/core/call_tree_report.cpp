@@ -7,6 +7,7 @@
 #include <fmt/base.h>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include <algorithm>
 #include <array>
@@ -28,7 +29,6 @@ namespace rocprofsys
 namespace
 {
 using call_tree::call_node;
-using call_tree::k_percent;
 using call_tree::thread_trees;
 
 constexpr std::size_t      k_indent_per_depth    = 2;

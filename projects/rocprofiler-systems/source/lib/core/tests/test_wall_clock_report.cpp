@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "common/delimit.hpp"
+#include "core/call_tree_report.hpp"
 #include "core/wall_clock_report.hpp"
 
 #include <nlohmann/json.hpp>

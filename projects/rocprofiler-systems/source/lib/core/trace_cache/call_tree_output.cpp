@@ -4,8 +4,10 @@
 #include "core/trace_cache/call_tree_output.hpp"
 #include "common/env_vars.hpp"
 #include "common/path.hpp"
+#include "core/call_tree_report.hpp"
 #include "core/config.hpp"
 #include "core/output/output_summary.hpp"
+#include "core/timemory.hpp"
 #include "core/trace_cache/data_types.hpp"
 #include "logger/debug.hpp"
 

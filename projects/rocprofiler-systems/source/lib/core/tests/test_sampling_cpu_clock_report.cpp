@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 #include "common/delimit.hpp"
+#include "core/call_tree_report.hpp"
 #include "core/sampling_cpu_clock_report.hpp"
 
 #include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -26,6 +28,7 @@ namespace
 constexpr std::uint64_t      k_thread       = 11;
 constexpr std::uint64_t      k_other_thread = 12;
 constexpr report_nanoseconds k_ms           = std::chrono::milliseconds{ 1 };
+constexpr std::uint64_t      k_leaf_ms      = 5;
 
 struct row
 {
@@ -36,10 +39,10 @@ struct row
     bool operator==(const row&) const = default;
 };
 
-void
-PrintTo(const row& value, std::ostream* stream)
+std::ostream&
+operator<<(std::ostream& stream, const row& value)
 {
-    *stream << value.label << " count " << value.count << " sum " << value.sum_ms;
+    return stream << value.label << " count " << value.count << " sum " << value.sum_ms;
 }
 
 struct sampled_stack
@@ -107,7 +110,7 @@ three_stacks()
 {
     return { { .frames = { "main", "work" }, .milliseconds = 1 },
              { .frames = { "main" }, .milliseconds = 2 },
-             { .frames = { "main", "work", "leaf" }, .milliseconds = 5 } };
+             { .frames = { "main", "work", "leaf" }, .milliseconds = k_leaf_ms } };
 }
 
 /// walk() three levels deep in one sample, one level in the next.

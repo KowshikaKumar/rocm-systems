@@ -126,7 +126,7 @@ struct call_node
     std::list<call_node> children;
     /// Time in which the node itself ran, for a row whose children do not tell it;
     /// without it, that is the time not spent in CPU children.
-    std::optional<report_nanoseconds> self_time = {};
+    std::optional<report_nanoseconds> self_time;
 
     /// Linear search keeps first-seen order; it is cheap unless a flat or collapsed
     /// layout puts many distinct names under one node.

@@ -11,6 +11,7 @@
 #include "core/perfetto/engine.hpp"
 #include "core/state.hpp"
 #include "core/trace_cache/cacheable.hpp"
+#include "core/trace_cache/call_tree_output.hpp"
 #include "core/trace_cache/callstack_decoder.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/perfetto_processor.hpp"

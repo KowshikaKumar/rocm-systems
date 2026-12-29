@@ -6,6 +6,7 @@
 #include "core/sampling_cpu_clock_report.hpp"
 #include "core/trace_cache/call_tree_output.hpp"
 #include "core/trace_cache/callstack_decoder.hpp"
+#include "core/trace_cache/counter_records.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
 #include "core/trace_cache/sample_type.hpp"
 
