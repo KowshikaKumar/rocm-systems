@@ -34,7 +34,6 @@
 #include "services/callstack/signal_capture.hpp"
 #include "common/clocks.hpp"
 #include "logger/debug.hpp"
-#include "services/callstack/display_name.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/snapshot_regs.hpp"
@@ -192,9 +191,10 @@ check_stack_copy()
                        sizeof(target)) < 0)
     {
         const int err = errno;
-        LOG_WARNING("{}: the stacks cannot be copied, process_vm_readv() fails: {}; each "
+        LOG_WARNING("call-stack sampler: the stacks cannot be copied, process_vm_readv() "
+                    "fails: {}; each "
                     "sample has only its innermost frame",
-                    k_display_name, std::generic_category().message(err));
+                    std::generic_category().message(err));
     }
 }
 

@@ -8,7 +8,6 @@
 #include "services/callstack/sampler.hpp"
 #include "common/spin_mutex.hpp"
 #include "logger/debug.hpp"
-#include "services/callstack/display_name.hpp"
 #include "services/callstack/signal_capture.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 #include "services/threads/types.hpp"
@@ -405,7 +404,7 @@ sampler::attach_thread(const thread_request& request)
         else
         {
             // Thread was shorter than the worker's wake-up
-            LOG_DEBUG("{}: thread {} ended before its timer was armed", k_display_name,
+            LOG_DEBUG("call-stack sampler: thread {} ended before its timer was armed",
                       tid);
         }
     } catch(const std::runtime_error& e)
@@ -423,9 +422,10 @@ sampler::on_attach_failure(threads::pid_type tid, const std::exception& error)
     m_failed_attaches.fetch_add(1, std::memory_order_relaxed);
     if(!std::exchange(m_attach_failure_logged, true))
     {
-        LOG_WARNING("{}: thread {} is not sampled: {}; the run summary counts later "
+        LOG_WARNING("call-stack sampler: thread {} is not sampled: {}; the run summary "
+                    "counts later "
                     "failures",
-                    k_display_name, tid, error.what());
+                    tid, error.what());
     }
 }
 
@@ -434,7 +434,7 @@ sampler::worker_loop() noexcept
 {
     const auto on_exception = [this](const std::exception& error) noexcept {
         m_worker_failed.store(true, std::memory_order_release);
-        LOG_ERROR("{}: worker thread terminated by an exception: {}", k_display_name,
+        LOG_ERROR("call-stack sampler: worker thread terminated by an exception: {}",
                   error.what());
     };
     try

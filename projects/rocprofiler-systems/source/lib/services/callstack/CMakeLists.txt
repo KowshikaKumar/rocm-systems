@@ -22,7 +22,6 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbolizer.cpp
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/chunk_framer.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.hpp
         ${CMAKE_CURRENT_LIST_DIR}/frame_limits.hpp

@@ -5,7 +5,6 @@
 #include "backends/posix/backend.hpp"
 #include "common/static_object.hpp"
 #include "logger/debug.hpp"
-#include "services/callstack/display_name.hpp"
 #include "services/callstack/sampler.hpp"
 #include "services/callstack/types.hpp"
 #include "services/threads/thread_registry.hpp"
@@ -63,7 +62,7 @@ setup(double sample_freq_hz, sink_fn sink, on_attach_fn on_attach)
     }
     g_owner_pid = posix::current_pid();
     instance->start();
-    LOG_INFO("{}: sampling CPU time at {} Hz", k_display_name, sample_freq_hz);
+    LOG_INFO("call-stack sampler: sampling CPU time at {} Hz", sample_freq_hz);
 }
 
 void
@@ -108,12 +107,14 @@ stop()
         instance->stop();
     } catch(const std::runtime_error& e)
     {
-        LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
-                  k_display_name, e.what());
+        LOG_ERROR(
+            "call-stack sampler: flushing the last samples failed, they are lost: {}",
+            e.what());
     } catch(const std::bad_alloc& e)
     {
-        LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
-                  k_display_name, e.what());
+        LOG_ERROR(
+            "call-stack sampler: flushing the last samples failed, they are lost: {}",
+            e.what());
     }
 }
 
@@ -128,9 +129,9 @@ post_process()
 
     auto const lost    = instance->lost_samples();
     auto const summary = fmt::format(
-        "{}: {} samples on {} threads; {} lost to a full signal ring, "
+        "call-stack sampler: {} samples on {} threads; {} lost to a full signal ring, "
         "{} internal errors, {} failed attaches",
-        k_display_name, instance->total_samples(), instance->attached_threads(), lost,
+        instance->total_samples(), instance->attached_threads(), lost,
         instance->streaming_internal_errors(), instance->failed_attaches());
     // This line is the only report of lost samples.
     if(lost > 0)
@@ -147,18 +148,19 @@ post_process()
         stats.full_snapshots + stats.delta_snapshots + stats.repeat_snapshots;
     if(snapshots > 0)
     {
-        LOG_INFO(
-            "{}: {} raw snapshots for post-processing: {} full, {} delta, {} repeat; "
-            "{} bytes, {:.1f} per snapshot",
-            k_display_name, snapshots, stats.full_snapshots, stats.delta_snapshots,
-            stats.repeat_snapshots, stats.snapshot_bytes,
-            static_cast<double>(stats.snapshot_bytes) / static_cast<double>(snapshots));
+        LOG_INFO("call-stack sampler: {} raw snapshots for post-processing: {} full, {} "
+                 "delta, {} repeat; "
+                 "{} bytes, {:.1f} per snapshot",
+                 snapshots, stats.full_snapshots, stats.delta_snapshots,
+                 stats.repeat_snapshots, stats.snapshot_bytes,
+                 static_cast<double>(stats.snapshot_bytes) /
+                     static_cast<double>(snapshots));
     }
 
     if(instance->worker_failed())
     {
-        LOG_WARNING("{}: the sampler's worker thread failed; later samples are missing",
-                    k_display_name);
+        LOG_WARNING("call-stack sampler: the sampler's worker thread failed; later "
+                    "samples are missing");
     }
 }
 

@@ -27,6 +27,7 @@
 #include "common/static_object.hpp"
 #include "core/agent.hpp"
 #include "core/agent_manager.hpp"
+#include "core/callstack_sampler_selection.hpp"
 #include "core/categories.hpp"
 #include "core/components/fwd.hpp"
 #include "core/concepts.hpp"
@@ -183,6 +184,31 @@ countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
         }
     }
     return countable;
+}
+
+// What a user can expect from the legacy sampler but does not get from the call-stack
+// sampler. Here, not in configure_settings(), so that each line comes once per process.
+void
+log_callstack_sampler_limits()
+{
+    if(get_use_rocpd() && has_thread_metrics(config::get_enabled_categories()))
+    {
+        LOG_INFO("Thread metrics (CPU time, peak memory, context switches, page faults) "
+                 "are not collected. To collect them, set {}=ON",
+                 env_vars::USE_LEGACY_CALLSTACK_SAMPLER);
+    }
+    if(!config::get_setting_value<std::string>(std::string{ env_vars::SAMPLING_TIDS })
+            .value_or("")
+            .empty())
+    {
+        LOG_WARNING("{} has no effect: all threads are sampled. To select threads, use "
+                    "{}",
+                    env_vars::SAMPLING_TIDS, env_vars::SAMPLING_CPUTIME_TIDS);
+    }
+    if(get_sampling_include_inlines())
+    {
+        LOG_WARNING("{} has no effect", env_vars::SAMPLING_INCLUDE_INLINES);
+    }
 }
 
 // Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
@@ -921,6 +947,7 @@ rocprofsys_init_tooling_hidden(void)
         if(use_callstack_sampling)
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
+            log_callstack_sampler_limits();
             services::callstack::setup(config::get_sampling_cputime_freq(),
                                        &store_callstack_chunk, &register_sampled_thread);
         }

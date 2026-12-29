@@ -5,6 +5,7 @@
 #include "amd_smi.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
+#include "callstack_sampler_selection.hpp"
 #include "common/defines.h"
 #include "common/delimit.hpp"
 #include "common/env_vars.hpp"
@@ -188,7 +189,7 @@ const auto k_strict_config_value_validations = std::array<config_value_validatio
     { .name        = env_vars::TRACE_PERIOD_CLOCK_ID,
       .rule        = config_value_rule::choice,
       .expectation = "one of the registered choices" },
-    { .name = env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER,
+    { .name = env_vars::USE_LEGACY_CALLSTACK_SAMPLER,
       .rule = config_value_rule::boolean,
       .expectation =
           "a boolean value (0, non-zero integer, true, false, on, off, yes, no, "
@@ -659,24 +660,6 @@ configure_rocm_tracing_settings(const std::shared_ptr<settings>& _config)
     register_rocm_group_by_queue_setting(_config, rocm_domain_choices);
 }
 
-// Settings read only by the timemory sampler; the call-stack sampler ignores them.
-constexpr auto k_timemory_only_sampling_settings = std::to_array<std::string_view>({
-    env_vars::SAMPLING_TIDS,
-    env_vars::SAMPLING_CPUTIME_TIDS,
-    env_vars::SAMPLING_CPUTIME_SIGNAL,
-    env_vars::SAMPLING_REALTIME_FREQ,
-    env_vars::SAMPLING_REALTIME_DELAY,
-    env_vars::SAMPLING_REALTIME_TIDS,
-    env_vars::SAMPLING_REALTIME_SIGNAL,
-    env_vars::SAMPLING_OVERFLOW_FREQ,
-    env_vars::SAMPLING_OVERFLOW_TIDS,
-    env_vars::SAMPLING_OVERFLOW_SIGNAL,
-    env_vars::SAMPLING_OVERFLOW_EVENT,
-    env_vars::SAMPLING_ALLOCATOR_SIZE,
-    env_vars::SAMPLING_KEEP_DYNINST_SUFFIX,
-    env_vars::SAMPLING_INCLUDE_INLINES,
-});
-
 // A boolean setting's value, false if it is not registered. Reads the settings directly,
 // so it is safe inside configure_settings(), unlike the getters that use get_config().
 [[nodiscard]] bool
@@ -685,37 +668,46 @@ get_setting_flag(const char* name)
     return get_setting_value<bool>(std::string{ name }).value_or(false);
 }
 
+// Writes the sampler of this run into ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER, so that
+// the rest of the code only reads that setting. Runs after the modes have changed the
+// settings that it reads.
 void
-validate_callstack_sampling_settings()
+apply_callstack_sampler_selection(const std::shared_ptr<settings>& _config)
 {
-    if(!get_setting_flag(env_vars::USE_SAMPLING) ||
-       !get_setting_flag(env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER))
+    if(!get_setting_flag(env_vars::USE_SAMPLING))
     {
         return;
     }
 
-    if(get_setting_flag(env_vars::SAMPLING_REALTIME))
+    auto const get_text = [](const char* name) {
+        return get_setting_value<std::string>(std::string{ name }).value_or("");
+    };
+    auto const requests = find_legacy_sampler_requests(
+        { .realtime          = get_setting_flag(env_vars::SAMPLING_REALTIME),
+          .overflow          = get_setting_flag(env_vars::SAMPLING_OVERFLOW),
+          .cputime_tids      = get_text(env_vars::SAMPLING_CPUTIME_TIDS),
+          .enable_categories = get_text(env_vars::ENABLE_CATEGORIES),
+          .use_rocpd         = get_setting_flag(env_vars::USE_ROCPD) });
+
+    // A value that equals the default still counts as set by the user
+    auto const setting =
+        _config->find(std::string{ env_vars::USE_LEGACY_CALLSTACK_SAMPLER });
+    auto user_legacy = std::optional<bool>{};
+    if(setting->second->get_updated())
     {
-        throw std::runtime_error(fmt::format(
-            "Error! {}=ON samples CPU time only, but {} is enabled. Disable it or turn "
-            "{} off",
-            env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER, env_vars::SAMPLING_REALTIME,
-            env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER));
-    }
-    if(get_setting_flag(env_vars::SAMPLING_OVERFLOW))
-    {
-        throw std::runtime_error(fmt::format(
-            "Error! {}=ON has no overflow sampling, but {} is enabled. Disable it or "
-            "turn {} off",
-            env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER, env_vars::SAMPLING_OVERFLOW,
-            env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER));
+        user_legacy = get_setting_flag(env_vars::USE_LEGACY_CALLSTACK_SAMPLER);
     }
 
-    // Listed whether or not they are set, so the message does not depend on how a
-    // setting got its value.
-    LOG_WARNING("{}=ON ignores these settings: {}",
-                env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER,
-                fmt::join(k_timemory_only_sampling_settings, ", "));
+    if(select_callstack_sampler(user_legacy, requests) != callstack_sampler::legacy)
+    {
+        return;
+    }
+    if(!requests.empty())
+    {
+        LOG_DEBUG("The legacy call-stack sampler is used for: {}",
+                  fmt::join(requests, ", "));
+    }
+    set_setting_value(std::string{ env_vars::USE_LEGACY_CALLSTACK_SAMPLER }, true);
 }
 }  // namespace
 
@@ -913,11 +905,15 @@ configure_settings(bool _init)
                               "Enable statistical sampling of call-stack", false,
                               "backend", "sampling");
 
-    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER,
-                              "Use the experimental call-stack sampler when "
-                              "ROCPROFSYS_USE_SAMPLING is enabled. CPU time only: a "
-                              "thread that sleeps or waits gets no samples",
-                              false, "sampling", "advanced");
+    ROCPROFSYS_CONFIG_SETTING(
+        bool, env_vars::USE_LEGACY_CALLSTACK_SAMPLER,
+        "Use the legacy call-stack sampler when ROCPROFSYS_USE_SAMPLING is enabled. "
+        "The default sampler samples CPU time only: a thread that sleeps or waits gets "
+        "no samples. If this setting is not set, the legacy sampler is also selected "
+        "by ROCPROFSYS_SAMPLING_REALTIME, ROCPROFSYS_SAMPLING_OVERFLOW, "
+        "ROCPROFSYS_SAMPLING_CPUTIME_TIDS and by thread metric categories in "
+        "ROCPROFSYS_ENABLE_CATEGORIES",
+        false, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_THREAD_SAMPLING,
                               "[DEPRECATED] Renamed to ROCPROFSYS_USE_PROCESS_SAMPLING",
@@ -1831,7 +1827,7 @@ configure_settings(bool _init)
     configure_mode_settings(_config);
     configure_signal_handler(_config);
     configure_disabled_settings(_config);
-    validate_callstack_sampling_settings();
+    apply_callstack_sampler_selection(_config);
 
     LOG_DEBUG("Configuration complete");
 
@@ -2733,15 +2729,14 @@ get_use_sampling()
 bool
 get_use_timemory_sampling()
 {
-    return get_use_sampling() &&
-           !get_setting_flag(env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER);
+    return get_use_sampling() && get_setting_flag(env_vars::USE_LEGACY_CALLSTACK_SAMPLER);
 }
 
 bool
 get_use_callstack_sampling()
 {
     return get_use_sampling() &&
-           get_setting_flag(env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER);
+           !get_setting_flag(env_vars::USE_LEGACY_CALLSTACK_SAMPLER);
 }
 
 bool&

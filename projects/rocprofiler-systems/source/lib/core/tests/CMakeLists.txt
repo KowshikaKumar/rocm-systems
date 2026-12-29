@@ -175,3 +175,19 @@ target_include_directories(
     categories-tests
     PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
 )
+
+add_library(callstack-sampler-selection-tests OBJECT test_callstack_sampler_selection.cpp)
+
+target_link_libraries(
+    callstack-sampler-selection-tests
+    PRIVATE
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-core-library
+        rocprofiler-systems-logger
+        rocprofiler-systems-headers
+)
+
+target_include_directories(
+    callstack-sampler-selection-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib
+)

@@ -5,7 +5,7 @@
 
 #include "services/callstack/types.hpp"
 
-/// Call-stack sampling (ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER). The process has
+/// Call-stack sampling, unless ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER. The process has
 /// one sampler. It samples CPU time: per-thread POSIX timers send a real-time signal, and
 /// a thread that sleeps or waits gets none. Its encoded stream goes to the sink of
 /// setup() and is unwound in post-processing.
