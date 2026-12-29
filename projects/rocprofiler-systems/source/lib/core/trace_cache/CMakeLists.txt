@@ -4,6 +4,7 @@
 set(trace_cache_sources
     ${CMAKE_CURRENT_LIST_DIR}/cache_manager.cpp
     ${CMAKE_CURRENT_LIST_DIR}/buffer_storage.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/call_tree_output.cpp
     ${CMAKE_CURRENT_LIST_DIR}/collection_sink.cpp
     ${CMAKE_CURRENT_LIST_DIR}/callstack_decoder.cpp
     ${CMAKE_CURRENT_LIST_DIR}/data_types.cpp

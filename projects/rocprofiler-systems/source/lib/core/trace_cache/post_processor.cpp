@@ -153,7 +153,7 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
 
     if(_formats.is_wall_clock_enabled())
     {
-        auto const options = make_wall_clock_options(*_config);
+        auto const options = make_call_tree_options(*_config, "wall_clock");
         if(options.has_output())
         {
             _coordinator->add_handler(std::make_shared<wall_clock_processor_t>(
