@@ -304,7 +304,7 @@ parse_args(int argc, char** argv, std::vector<std::string>& _env,
         - Note: binary rewrite will produce a incompatible new binary
     - Collect a flat profile via sampling
         - E.g., rocprof-sys-sample -F -- <exe> <args>
-        - Inspect sampling_wall_clock.txt and sampling_cpu_clock.txt for functions to target
+        - Inspect sampling_cpu_clock.txt for functions to target
     - Run rocprof-sys-causal in "function" mode first (does not require debug info)
     - Run rocprof-sys-causal in "line" mode when you are targeting one function (requires debug info)
         - Preferably, use predictions from the "function" mode to determine which function to target

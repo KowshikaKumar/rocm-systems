@@ -1048,14 +1048,20 @@ configure_settings(bool _init)
     ROCPROFSYS_CONFIG_SETTING(
         double, env_vars::SAMPLING_DELAY,
         "Time (in seconds) to wait before the first sampling signal is delivered, "
-        "increasing this value can fix deadlocks during init",
+        "increasing this value can fix deadlocks during init. With the default "
+        "call-stack sampler it is real time from the start of the run, with the "
+        "legacy one CPU time of each thread",
         0.5, "sampling", "process_sampling");
 
-    ROCPROFSYS_CONFIG_SETTING(double, env_vars::SAMPLING_CPUTIME_DELAY,
-                              "Time (in seconds) to wait before the first CPU-time "
-                              "sampling signal is delivered. "
-                              "Defaults to ROCPROFSYS_SAMPLING_DELAY when <= 0.0",
-                              -1.0, "sampling", "advanced");
+    ROCPROFSYS_CONFIG_SETTING(
+        double, env_vars::SAMPLING_CPUTIME_DELAY,
+        "Time (in seconds) to wait before the first CPU-time "
+        "sampling signal is delivered. "
+        "Defaults to ROCPROFSYS_SAMPLING_DELAY when <= 0.0. With the "
+        "default call-stack sampler it is real time from the "
+        "start of the run, with the legacy one CPU time of "
+        "each thread",
+        -1.0, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
         double, env_vars::SAMPLING_REALTIME_DELAY,
@@ -1136,14 +1142,17 @@ configure_settings(bool _init)
         "rocprof-sys "
         "will increment the TID count. Values should be separated by commas and can "
         "be "
-        "explicit or ranges, e.g. 0,1,5-8. An empty value implies all TIDs.",
+        "explicit or ranges, e.g. 0,1,5-8. An empty value implies all TIDs. This "
+        "setting has no effect: to select threads, use "
+        "ROCPROFSYS_SAMPLING_CPUTIME_TIDS.",
         std::string{}, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
         std::string, env_vars::SAMPLING_CPUTIME_TIDS,
         "Same as ROCPROFSYS_SAMPLING_TIDS but applies specifically to samplers whose "
         "timers are based on the CPU-time. This is useful when you want to restrict "
-        "samples to particular threads.",
+        "samples to particular threads. Only the legacy call-stack sampler selects "
+        "threads, so this selects it.",
         std::string{}, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
@@ -1208,7 +1217,8 @@ configure_settings(bool _init)
         true, "sampling", "data", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::SAMPLING_INCLUDE_INLINES,
-                              "Create entries for inlined functions when available",
+                              "Create entries for inlined functions when available. This "
+                              "setting has no effect",
                               false, "sampling", "data", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
@@ -1228,17 +1238,20 @@ configure_settings(bool _init)
         "thread started by the application.",
         8, "sampling", "debugging", "advanced");
 
-    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::SAMPLING_OVERFLOW,
-                              "Enable sampling via an overflow of a HW counter. This "
-                              "requires Linux perf (/proc/sys/kernel/perf_event_paranoid "
-                              "created by OS) with a value of 2 or less in that file",
-                              false, "sampling", "advanced");
+    ROCPROFSYS_CONFIG_SETTING(
+        bool, env_vars::SAMPLING_OVERFLOW,
+        "Enable sampling via an overflow of a HW counter. This "
+        "requires Linux perf (/proc/sys/kernel/perf_event_paranoid "
+        "created by OS) with a value of 2 or less in that file. Only the legacy "
+        "call-stack sampler samples overflows, so this selects it",
+        false, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
         bool, env_vars::SAMPLING_REALTIME,
         "Enable sampling frequency via a wall-clock timer. This may result in "
         "typically "
-        "idle child threads consuming an unnecessary large amount of CPU time.",
+        "idle child threads consuming an unnecessary large amount of CPU time. Only "
+        "the legacy call-stack sampler samples real time, so this selects it.",
         false, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::SAMPLING_CPUTIME,
