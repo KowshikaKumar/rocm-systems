@@ -73,6 +73,13 @@ void CuMemExportRecorder::CloseOpen() {
   }
 }
 
+std::function<bool(void*)> g_ncclIsCuMemPtr = [](void*) { return true; };
+std::function<bool(void*, size_t)> g_ncclCuMemRangeStartsMapping = [](void*, size_t) { return true; };
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+bool ncclIsCuMemPtr(hipDeviceptr_t ptr) { return g_ncclIsCuMemPtr(ptr); }
+bool ncclCuMemRangeStartsMapping(hipDeviceptr_t ptr, size_t size) { return g_ncclCuMemRangeStartsMapping(ptr, size); }
+#endif
+
 int64_t rcclParamForceEnableDMABUF() { return g_loadParam("RCCL_FORCE_ENABLE_DMABUF", 0); }
 
 void ResetRocmWrapFakes() {
@@ -83,4 +90,6 @@ void ResetRocmWrapFakes() {
   g_exportedFds.clear();
   g_nextExportFd = 200;
   g_rocmLibraryInitCalls = 0;
+  g_ncclIsCuMemPtr = [](void*) { return true; };
+  g_ncclCuMemRangeStartsMapping = [](void*, size_t) { return true; };
 }

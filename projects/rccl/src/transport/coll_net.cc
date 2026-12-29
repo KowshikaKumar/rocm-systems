@@ -1492,6 +1492,7 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
   struct sendResources* resources = (struct sendResources*)(connection->transportResources);
   ncclResult_t ret = ncclSuccess;
   bool needReg = true;
+  bool midMapping = false;
 
   if (reqSize != sizeof(struct collnetRegInfo)) {
     WARN("Invalid CollNet register request size %d, expected %zu", reqSize, sizeof(struct collnetRegInfo));
@@ -1505,7 +1506,14 @@ static ncclResult_t sendProxyRegBuffer(struct ncclProxyConnection* connection, s
   int dmabuf_fd = -1;
 #if CUDART_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
-  if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
+  // A range export drops the buffer's offset in its object, so it serves only cuMem buffers that start a mapping.
+  bool cuMemBuffer =
+    resources->useGdr && resources->useDmaBuf && ncclCuMemEnable() && ncclIsCuMemPtr((CUdeviceptr)info->buffer);
+  midMapping = cuMemBuffer && !ncclCuMemRangeStartsMapping((CUdeviceptr)info->buffer, info->size);
+  if (midMapping) {
+    INFO(NCCL_NET | NCCL_REG, "Buffer %p (size %zu) does not start its cuMem mapping: registering it without DMA-BUF",
+         (void*)info->buffer, info->size);
+  } else if (cuMemBuffer) {
     CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),
@@ -1526,7 +1534,7 @@ peermem:
   }
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-  if (needReg && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
+  if (needReg && !midMapping && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
       proxyState->ncclCollNet->regMrDmaBuf) {
     if (ncclHsaRegMrDmaBuf(proxyState->ncclCollNet->regMrDmaBuf, resources->collNetComm, (void*)info->buffer,
                            info->size, NCCL_PTR_CUDA, &handle)) {
@@ -1562,6 +1570,7 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
   struct recvResources* resources = (struct recvResources*)(connection->transportResources);
   ncclResult_t ret = ncclSuccess;
   bool needReg = true;
+  bool midMapping = false;
 
   if (reqSize != sizeof(struct collnetRegInfo)) {
     WARN("Invalid CollNet register request size %d, expected %zu", reqSize, sizeof(struct collnetRegInfo));
@@ -1574,7 +1583,14 @@ static ncclResult_t recvProxyRegBuffer(struct ncclProxyConnection* connection, s
   int dmabuf_fd = -1;
 #if CUDART_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
   /* DMA-BUF support */
-  if (resources->useGdr && resources->useDmaBuf && ncclCuMemEnable()) {
+  // A range export drops the buffer's offset in its object, so it serves only cuMem buffers that start a mapping.
+  bool cuMemBuffer =
+    resources->useGdr && resources->useDmaBuf && ncclCuMemEnable() && ncclIsCuMemPtr((CUdeviceptr)info->buffer);
+  midMapping = cuMemBuffer && !ncclCuMemRangeStartsMapping((CUdeviceptr)info->buffer, info->size);
+  if (midMapping) {
+    INFO(NCCL_NET | NCCL_REG, "Buffer %p (size %zu) does not start its cuMem mapping: registering it without DMA-BUF",
+         (void*)info->buffer, info->size);
+  } else if (cuMemBuffer) {
     CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&dmabuf_fd, (CUdeviceptr)info->buffer, info->size,
                                               CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
                                               getHandleForAddressRangeFlags(resources->useGdr)),
@@ -1595,7 +1611,7 @@ peermem:
   }
 #endif
 #if defined(__HIP_PLATFORM_AMD__)
-  if (needReg && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
+  if (needReg && !midMapping && resources->useGdr && resources->useDmaBuf && pfn_hsa_amd_portable_export_dmabuf &&
       proxyState->ncclCollNet->regMrDmaBuf) {
     if (ncclHsaRegMrDmaBuf(proxyState->ncclCollNet->regMrDmaBuf, resources->collNetComm, (void*)info->buffer,
                            info->size, NCCL_PTR_CUDA, &handle)) {

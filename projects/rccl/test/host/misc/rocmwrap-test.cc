@@ -938,3 +938,83 @@ TEST_F(RocmwrapMicrotest, LibraryInit_RunsInitOnceAndReturnsItsResult) {
     },
     ::testing::ExitedWithCode(0), "");
 }
+
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+namespace {
+const hipDeviceptr_t kCuMemPtr = reinterpret_cast<hipDeviceptr_t>(0x200000);
+
+// Counts retains and releases, failing the retain for memory that is not a cuMem allocation.
+struct RetainLog {
+  int retains = 0, releases = 0;
+  void Install(bool cuMem) {
+    g_hipMemRetainAllocationHandle = [this, cuMem](hipMemGenericAllocationHandle_t* h, void*) {
+      if (!cuMem) return hipErrorInvalidValue;
+      ++retains;
+      *h = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+      return hipSuccess;
+    };
+    g_hipMemRelease = [this](hipMemGenericAllocationHandle_t) {
+      ++releases;
+      return hipSuccess;
+    };
+  }
+};
+}  // namespace
+
+// Memory HIP reports as not legacy is cuMem when its allocation handle can be retained, which is released again.
+TEST_F(RocmwrapMicrotest, IsCuMemPtr_RetainableNonLegacyMemoryIsCuMem) {
+  for (bool cuMem : {true, false}) {
+    SCOPED_TRACE(cuMem ? "VMM" : "hipMalloc");
+    g_hipPointerGetAttribute = ForceMemoryType(hipMemoryTypeDevice, /*legacyIpcCapable=*/false);
+    RetainLog retain;
+    retain.Install(cuMem);
+    EXPECT_EQ(ncclIsCuMemPtr(kCuMemPtr), cuMem);
+    EXPECT_EQ(retain.retains, cuMem ? 1 : 0);
+    EXPECT_EQ(retain.releases, retain.retains);
+  }
+}
+
+// Retaining a hipMalloc pointer segfaults before HIP 7.14, so legacy memory is classified without a retain.
+TEST_F(RocmwrapMicrotest, IsCuMemPtr_LegacyMemoryIsNeverRetained) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  g_hipPointerGetAttribute = ForceLegacyIpcCapable();
+  EXPECT_FALSE(ncclIsCuMemPtr(kCuMemPtr));
+  EXPECT_EQ(retain.retains, 0);
+}
+
+// ROCm 7.0.1 answers the legacy query with hipErrorNotSupported for every pointer, so that never leads to a retain.
+TEST_F(RocmwrapMicrotest, IsCuMemPtr_UnsupportedLegacyQueryNeverRetains) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  g_hipPointerGetAttribute = [](void* data, hipPointer_attribute, hipDeviceptr_t) {
+    *static_cast<int*>(data) = 0;
+    return hipErrorNotSupported;
+  };
+  EXPECT_FALSE(ncclIsCuMemPtr(kCuMemPtr));
+  EXPECT_EQ(retain.retains, 0);
+}
+
+// Only a range from the start of its mapping and inside it, as with one handle of a reservation that holds several.
+TEST_F(RocmwrapMicrotest, RangeStartsMapping_OnlyFromTheMappingStartAndInsideIt) {
+  const uintptr_t mapping = 0x400000;
+  const size_t mappingSize = 0x200000;
+  hipError_t result = hipSuccess;
+  g_hipMemGetAddressRange = [&](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t ptr) {
+    if (result != hipSuccess) return result;
+    EXPECT_GE(reinterpret_cast<uintptr_t>(ptr), mapping);
+    EXPECT_LT(reinterpret_cast<uintptr_t>(ptr), mapping + mappingSize);
+    *base = reinterpret_cast<hipDeviceptr_t>(mapping);
+    *size = mappingSize;
+    return hipSuccess;
+  };
+  const auto at = [](uintptr_t p) { return reinterpret_cast<hipDeviceptr_t>(p); };
+
+  EXPECT_TRUE(ncclCuMemRangeStartsMapping(at(mapping), mappingSize));
+  EXPECT_TRUE(ncclCuMemRangeStartsMapping(at(mapping), 4096));
+  EXPECT_FALSE(ncclCuMemRangeStartsMapping(at(mapping + 4096), 4096)) << "interior buffer";
+  EXPECT_FALSE(ncclCuMemRangeStartsMapping(at(mapping), mappingSize + 4096)) << "runs into the next handle";
+  result = hipErrorInvalidValue;
+  EXPECT_FALSE(ncclCuMemRangeStartsMapping(at(mapping), 4096)) << "failed range query";
+}
+#endif

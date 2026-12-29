@@ -4728,6 +4728,71 @@ TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_MultiSegment_PluginFails_Declines) {
   EXPECT_TRUE(net_.regMrs.empty());
 }
 
+// RCCL: a hipMalloc buffer skips the range export, whose fd offset 0 is wrong, for the HSA export or else regMr.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_HipMallocBuffer_SkipsTheRangeExport) {
+  std::vector<void*> asked;
+  g_ncclIsCuMemPtr = [&asked](void* ptr) {
+    asked.push_back(ptr);
+    return false;
+  };
+  g_ncclCuMemRangeStartsMapping = [](void*, size_t) { return false; };
+  for (bool hsa : {true, false}) {
+    pfn_hsa_amd_portable_export_dmabuf = hsa ? FakeExportDmaBuf : nullptr;
+    for (bool send : {true, false}) {
+      SCOPED_TRACE(std::string(hsa ? "hsa" : "no hsa") + (send ? " send" : " recv"));
+      net_.regMrDmaBufs.clear();
+      net_.regMrs.clear();
+      asked.clear();
+
+      ASSERT_EQ(Reg(send), ncclSuccess);
+
+      EXPECT_EQ(asked, std::vector<void*>({reinterpret_cast<void*>(0x10000)}));
+      EXPECT_EQ(resp_, reinterpret_cast<void*>(0x10000));
+      if (hsa) {
+        ASSERT_EQ(net_.regMrDmaBufs.size(), 1u);
+        EXPECT_EQ(net_.regMrDmaBufs[0].fd, g_exportedFds.back());
+        EXPECT_EQ(net_.regMrDmaBufs[0].offset, 0x40u);
+        EXPECT_TRUE(net_.regMrs.empty());
+      } else {
+        EXPECT_TRUE(net_.regMrDmaBufs.empty());
+        EXPECT_EQ(net_.regMrs.size(), 1u);
+      }
+    }
+  }
+  EXPECT_TRUE(exports_.empty());
+}
+
+// RCCL: a cuMem buffer inside its mapping tries plain regMr only, and stays unregistered if that fails.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_InteriorCuMemBuffer_TriesPlainRegMrOnly) {
+  std::vector<std::pair<void*, size_t>> asked;
+  g_ncclCuMemRangeStartsMapping = [&asked](void* ptr, size_t size) {
+    asked.emplace_back(ptr, size);
+    return false;
+  };
+  pfn_hsa_amd_portable_export_dmabuf = FakeExportDmaBuf;
+  const size_t hsaExports = g_exportedFds.size();
+  for (bool peermem : {true, false}) {
+    net_.regMrResult = peermem ? ncclSuccess : ncclSystemError;
+    for (bool send : {true, false}) {
+      SCOPED_TRACE(std::string(peermem ? "regMr works" : "regMr fails") + (send ? " send" : " recv"));
+      resp_ = reinterpret_cast<void*>(0x1);
+      asked.clear();
+      net_.regMrs.clear();
+
+      ASSERT_EQ(Reg(send), ncclSuccess);
+
+      ASSERT_EQ(asked.size(), 1u);
+      EXPECT_EQ(asked[0].first, reinterpret_cast<void*>(info_.buffer));
+      EXPECT_EQ(asked[0].second, info_.size);
+      EXPECT_EQ(net_.regMrs.size(), 1u);
+      EXPECT_EQ(resp_, peermem ? reinterpret_cast<void*>(0x10000) : nullptr);
+    }
+  }
+  EXPECT_TRUE(exports_.empty());
+  EXPECT_EQ(g_exportedFds.size(), hsaExports);
+  EXPECT_TRUE(net_.regMrDmaBufs.empty());
+}
+
 TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_ExportFails_FallsBackToRegMr) {
   exports_.result = hipErrorNotSupported;
   for (bool send : {true, false}) ASSERT_EQ(Reg(send), ncclSuccess);

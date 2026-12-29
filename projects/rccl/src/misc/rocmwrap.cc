@@ -415,6 +415,29 @@ ncclResult_t rocmLibraryInit() {
   return initResult;
 }
 
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+bool ncclIsCuMemPtr(CUdeviceptr ptr) {
+  // Retain segfaults on hipMalloc memory before HIP 7.14, so only memory HIP reports as not legacy is retained.
+  int legacyIpcCap = 1;
+  if (CUPROBE(cuPointerGetAttribute((void*)&legacyIpcCap, CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE, ptr)) !=
+        hipSuccess ||
+      legacyIpcCap) {
+    return false;
+  }
+  CUmemGenericAllocationHandle handle;
+  if (CUPROBE(cuMemRetainAllocationHandle(&handle, (void*)ptr)) != hipSuccess) return false;
+  CUCHECKIGNORE(cuMemRelease(handle));
+  return true;
+}
+
+bool ncclCuMemRangeStartsMapping(CUdeviceptr ptr, size_t size) {
+  CUdeviceptr base = 0;
+  size_t baseSize = 0;
+  if (CUPROBE(cuMemGetAddressRange(&base, &baseSize, ptr)) != hipSuccess) return false;
+  return base == ptr && size <= baseSize;
+}
+#endif
+
 // librccl depends on libamdhip64, so this runs before HIP's own teardown and
 // leaves HIP holding the last ROCr reference.
 __attribute__((destructor)) static void rocmLibraryFini() {
