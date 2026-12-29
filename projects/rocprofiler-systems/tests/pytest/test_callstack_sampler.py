@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 """
-Tests for the experimental call-stack sampler.
+Tests for the call-stack sampler and for the choice between it and the legacy one.
 """
 
 from __future__ import annotations
@@ -18,12 +18,16 @@ from rocprofsys.validators import query_trace
 
 pytestmark = [pytest.mark.callstack_sampler]
 
-# The sampler's own summary at finalization. The old sampler does not print it, so
+# The sampler's own summary at finalization. The legacy sampler does not print it, so
 # requiring it shows that the run used the new one.
-SUMMARY_REGEX = r"experimental call-stack sampler: \d+ samples on \d+ threads"
+SUMMARY_REGEX = r"call-stack sampler: \d+ samples on \d+ threads"
 WORKER_FAILED_REGEX = (
     r"the sampler's worker thread failed|worker thread terminated by an exception"
 )
+
+# Only the legacy sampler prints this
+LEGACY_SAMPLER_REGEX = r"\[SIG\d+\] Sampler for thread \d+ will be triggered"
+METRICS_REGEX = r"Thread metrics \(CPU time[^\n]*\) are not collected"
 
 # Far below what the workloads produce: the sample count depends on the machine.
 MIN_SAMPLES_PER_THREAD = 10
@@ -108,7 +112,7 @@ _OUTERMOST_TIME_QUERY = """
 
 def _callstack_env(**settings: str) -> dict[str, str]:
     return {
-        "ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER": "ON",
+        "ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER": "OFF",
         "ROCPROFSYS_USE_SAMPLING": "ON",
         **settings,
     }
@@ -172,6 +176,22 @@ def _calls(rows: list[dict], caller: str, callee: str) -> bool:
         if caller_depth is None and name == caller:
             caller_depth = row["depth"]
     return False
+
+
+def _unset_env(**settings: str) -> dict[str, str]:
+    """An environment in which the user set nothing about the choice of sampler.
+
+    To be used without a base environment: the presets set the legacy sampler, and a
+    layer cannot remove a variable.
+    """
+    return {
+        "ROCPROFSYS_CI": "ON",
+        "ROCPROFSYS_CONFIG_FILE": "",
+        "ROCPROFSYS_USE_PID": "OFF",
+        "ROCPROFSYS_TIME_OUTPUT": "OFF",
+        "ROCPROFSYS_USE_SAMPLING": "ON",
+        **settings,
+    }
 
 
 # =============================================================================
@@ -297,7 +317,7 @@ class TestCallstackSampler(RocprofsysTest):
                 r"\[P:(\d+) T:.*ppid = \1\b",
                 r"returning \(error code: 0\)",
                 # the parent's summary, with at least one sample
-                r"experimental call-stack sampler: [1-9]\d* samples on \d+ threads",
+                r"call-stack sampler: [1-9]\d* samples on \d+ threads",
             ],
             fail_regex=[WORKER_FAILED_REGEX],
         )
@@ -313,7 +333,7 @@ class TestCallstackSampler(RocprofsysTest):
         self.assert_regex(
             result,
             pass_regex=[
-                r"experimental call-stack sampler: \d+ samples on [1-9]\d* threads",
+                r"call-stack sampler: \d+ samples on [1-9]\d* threads",
                 r"sleep_interrupts:.*interrupted=0 short_sleeps=0",
             ],
         )
@@ -331,8 +351,8 @@ class TestCallstackSampler(RocprofsysTest):
         )
         # one message that names both settings
         message = (
-            rf"ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER=ON[^\n]*"
-            rf"{setting} is enabled"
+            rf"{setting} needs the legacy call-stack sampler, but "
+            rf"ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER=OFF"
         )
         self.assert_regex(result, pass_regex=[message], use_abort_fail_regex=False)
 
@@ -354,3 +374,100 @@ class TestCallstackSampler(RocprofsysTest):
 
         trace = _trace_of(result)
         _assert_sampled_tracks(trace, tests_dir, TRANSPOSE_THREADS)
+
+
+# =============================================================================
+# Choice of the sampler
+# =============================================================================
+
+
+@pytest.mark.class_name("callstack-sampler-selection")
+class TestCallstackSamplerSelection(RocprofsysTest):
+
+    @pytest.mark.sys_run
+    def test_default(self):
+        result = self.run_test(
+            "sys_run",
+            "parallel-overhead",
+            env=_unset_env(),
+            run_args=PARALLEL_OVERHEAD_ARGS,
+            no_base_env=True,
+        )
+        self.assert_regex(
+            result, pass_regex=[SUMMARY_REGEX], fail_regex=[LEGACY_SAMPLER_REGEX]
+        )
+        lines = re.findall(METRICS_REGEX, result.test_output)
+        assert len(lines) == 1, f"Thread metrics lines: {lines}"
+
+    @pytest.mark.sys_run
+    def test_default_without_rocpd(self):
+        result = self.run_test(
+            "sys_run",
+            "parallel-overhead",
+            env=_unset_env(ROCPROFSYS_USE_ROCPD="OFF"),
+            run_args=PARALLEL_OVERHEAD_ARGS,
+            no_base_env=True,
+        )
+        self.assert_regex(result, pass_regex=[SUMMARY_REGEX], fail_regex=[METRICS_REGEX])
+
+    @pytest.mark.sys_run
+    def test_request_selects_legacy(self):
+        result = self.run_test(
+            "sys_run",
+            "parallel-overhead",
+            env=_unset_env(ROCPROFSYS_SAMPLING_REALTIME="ON"),
+            run_args=PARALLEL_OVERHEAD_ARGS,
+            no_base_env=True,
+        )
+        # no line of the new sampler, and no warning about samplers
+        self.assert_regex(
+            result,
+            pass_regex=[LEGACY_SAMPLER_REGEX],
+            fail_regex=[r"call-stack sampler"],
+        )
+
+    @pytest.mark.sys_run
+    def test_thread_ids_select_legacy(self, tests_dir):
+        result = self.run_test(
+            "sys_run",
+            "parallel-overhead",
+            env=_unset_env(
+                ROCPROFSYS_TRACE="ON",
+                ROCPROFSYS_SAMPLING_CPUTIME_TIDS="0",
+                ROCPROFSYS_SAMPLING_FREQ="300",
+                ROCPROFSYS_SAMPLING_DELAY="0.05",
+            ),
+            run_args=PARALLEL_OVERHEAD_ARGS,
+            no_base_env=True,
+        )
+        self.assert_regex(result, pass_regex=[LEGACY_SAMPLER_REGEX])
+
+        samples = query_trace(_trace_of(result), _SAMPLES_PER_TRACK_QUERY, tests_dir)
+        tracks = [row.name for row in samples]
+        assert len(tracks) == 1 and tracks[0].startswith("Thread 0 "), tracks
+
+    @pytest.mark.sys_run
+    def test_config_file_rejects(self, create_config_file):
+        config_file = create_config_file(
+            {
+                "ROCPROFSYS_USE_LEGACY_CALLSTACK_SAMPLER": "false",
+                "ROCPROFSYS_SAMPLING_REALTIME": "true",
+            }
+        )
+        result = self.run_test(
+            "sys_run",
+            "parallel-overhead",
+            env=_unset_env(ROCPROFSYS_CONFIG_FILE=str(config_file)),
+            run_args=PARALLEL_OVERHEAD_ARGS,
+            no_base_env=True,
+            fail_on_pass=True,
+        )
+        # The application prints its thread count when it starts
+        self.assert_regex(
+            result,
+            pass_regex=[
+                r"ROCPROFSYS_SAMPLING_REALTIME needs the legacy call-stack sampler"
+            ],
+            fail_regex=[r"\] Threads: \d+"],
+            use_abort_fail_regex=False,
+        )
