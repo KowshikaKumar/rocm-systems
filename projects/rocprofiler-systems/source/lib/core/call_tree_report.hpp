@@ -124,6 +124,9 @@ struct call_node
     call_kind            kind = call_kind::cpu;
     timing_stats         data = {};
     std::list<call_node> children;
+    /// Time in which the node itself ran, for a row whose children do not tell it;
+    /// without it, that is the time not spent in CPU children.
+    std::optional<report_nanoseconds> self_time = {};
 
     /// Linear search keeps first-seen order; it is cheap unless a flat or collapsed
     /// layout puts many distinct names under one node.
@@ -143,13 +146,18 @@ struct call_node
             .name = std::string{ child_name }, .kind = child_kind, .children = {} });
     }
 
-    /// Share of this node's time not spent in CPU children. GPU children run
+    /// Share of this node's time in which it ran itself. GPU children run
     /// asynchronously and may outlast the launch, so they are not subtracted.
     [[nodiscard]] double self_percent() const noexcept
     {
         if(data.sum <= 0.0)
         {
             return k_percent;
+        }
+        if(self_time)
+        {
+            return k_percent * std::chrono::duration<double>{ *self_time }.count() /
+                   data.sum;
         }
         auto const cpu_children = std::accumulate(children.begin(), children.end(), 0.0,
                                                   [](double total, const call_node& kid) {

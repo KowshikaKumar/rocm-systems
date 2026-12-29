@@ -17,6 +17,7 @@
 #include "core/trace_cache/profiler_hub_policy.hpp"
 #include "core/trace_cache/rocpd_processor.hpp"
 #include "core/trace_cache/sample_processor.hpp"
+#include "core/trace_cache/sampling_cpu_clock_processor.hpp"
 #include "core/trace_cache/storage_parser_alias.hpp"
 #include "core/trace_cache/unified_memory_processor.hpp"
 #include "core/trace_cache/wall_clock_processor.hpp"
@@ -159,6 +160,17 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
             _coordinator->add_handler(std::make_shared<wall_clock_processor_t>(
                 _config->_metadata_registry, _config->_agent_manager, _config->_pid,
                 options));
+        }
+    }
+
+    // The profile is on: the same condition as for wall_clock
+    if(_formats.is_wall_clock_enabled() && config::get_use_callstack_sampling())
+    {
+        auto const options = make_call_tree_options(*_config, "sampling_cpu_clock");
+        if(options.has_output())
+        {
+            _coordinator->add_handler(std::make_shared<sampling_cpu_clock_processor_t>(
+                _config->_pid, options, callstack_skipped_module_prefixes));
         }
     }
 

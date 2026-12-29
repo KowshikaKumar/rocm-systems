@@ -7,7 +7,9 @@ Tests for the experimental call-stack sampler.
 
 from __future__ import annotations
 
+import json
 import re
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,9 @@ TRANSPOSE_ARGS = ["2", "500", "10"]
 TRANSPOSE_THREADS = 2
 
 SLEEP_ITERATIONS = 60
+
+# Between the profile's time of a thread and the time of its slices in the trace
+PROFILE_TOLERANCE = 0.01
 
 WINDOW_DELAY_SEC = 0.5
 WINDOW_DURATION_SEC = 0.5
@@ -91,6 +96,16 @@ _CALLER_TRACKS_QUERY = """
 """
 
 
+# The time of each thread's outermost frames
+_OUTERMOST_TIME_QUERY = """
+    SELECT track.name AS name, SUM(slice.dur) AS total_ns
+    FROM slice
+    INNER JOIN track ON slice.track_id = track.id
+    WHERE slice.category = 'timer_sampling' AND slice.depth = 0
+    GROUP BY track.id
+"""
+
+
 def _callstack_env(**settings: str) -> dict[str, str]:
     return {
         "ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER": "ON",
@@ -135,6 +150,28 @@ def _tracks_with_function(trace: Path, tests_dir: Path, function: str) -> set[st
 def _tracks_with_call(trace: Path, tests_dir: Path, caller: str, callee: str) -> set[str]:
     query = _CALLER_TRACKS_QUERY.format(caller=caller, callee=callee)
     return {row.name for row in query_trace(trace, query, tests_dir)}
+
+
+def _profile_rows(result) -> list[dict]:
+    profile = result.output_dir / "sampling_cpu_clock.json"
+    if not profile.is_file():
+        pytest.fail(f"No {profile.name} in {result.output_dir}")
+    report = json.loads(profile.read_text())["rocprofiler-systems"]
+    return report["sampling_cpu_clock"]["ranks"][0]["graph"]
+
+
+def _calls(rows: list[dict], caller: str, callee: str) -> bool:
+    """Whether a row of ``callee`` is in the subtree of a row of ``caller``."""
+    caller_depth = None
+    for row in rows:
+        if caller_depth is not None and row["depth"] <= caller_depth:
+            caller_depth = None
+        name = row["prefix"].split(">>> ", 1)[1].lstrip(" ").removeprefix("|_")
+        if caller_depth is not None and name == callee:
+            return True
+        if caller_depth is None and name == caller:
+            caller_depth = row["depth"]
+    return False
 
 
 # =============================================================================
@@ -190,6 +227,40 @@ class TestCallstackSampler(RocprofsysTest):
         assert _main_track_name(result) in _tracks_with_call(
             trace, tests_dir, "main", run
         ), "No sample of the main thread has main() above run()"
+
+    @pytest.mark.sampling
+    def test_profile(self, tests_dir):
+        result = self.run_test(
+            "sampling",
+            "parallel-overhead",
+            env=_callstack_env(ROCPROFSYS_PROFILE="ON", ROCPROFSYS_TRACE="ON"),
+            run_args=PARALLEL_OVERHEAD_ARGS,
+        )
+        self.assert_regex(
+            result, pass_regex=[SUMMARY_REGEX], fail_regex=[WORKER_FAILED_REGEX]
+        )
+
+        rows = _profile_rows(result)
+        assert _calls(rows, "run(unsigned long, long)", "fib(long)")
+
+        # A prefix is "|<n>>>> name"; the threads are numbered in the order of their ids
+        profile_ns: dict[int, int] = defaultdict(int)
+        for row in rows:
+            if row["depth"] == 0:
+                thread = int(row["prefix"].split(">>>", 1)[0].strip("|"))
+                profile_ns[thread] += row["entry"]["value"]
+
+        trace = query_trace(_trace_of(result), _OUTERMOST_TIME_QUERY, tests_dir)
+        traced = sorted(trace, key=lambda row: int(row.name.split()[1]))
+        assert len(traced) == PARALLEL_OVERHEAD_THREADS
+        assert sorted(profile_ns) == list(range(len(traced)))
+        for thread, track in enumerate(traced):
+            assert profile_ns[thread] == pytest.approx(
+                track.total_ns, rel=PROFILE_TOLERANCE
+            ), track.name
+
+        for name in ("sampling_wall_clock", "sampling_percent"):
+            assert not list(result.output_dir.glob(f"{name}*")), name
 
     @pytest.mark.sampling
     def test_time_window(self, tests_dir):

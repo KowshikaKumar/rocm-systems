@@ -281,8 +281,8 @@ format_text(const thread_trees& trees, const report_settings& settings,
                            settings.precision);
         }
         // A node at the last shown level counts its cut-off children as its own time
-        auto const self =
-            depth + 1 < settings.max_depth ? entry->self_percent() : k_percent;
+        auto const has_own_figure = entry->self_time || depth + 1 < settings.max_depth;
+        auto const self           = has_own_figure ? entry->self_percent() : k_percent;
         fmt::format_to(std::back_inserter(table), "{:>{}.1f} |\n", self,
                        k_narrow_column_width);
     }
