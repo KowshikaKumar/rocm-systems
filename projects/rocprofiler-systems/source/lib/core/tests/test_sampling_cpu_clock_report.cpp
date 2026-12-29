@@ -132,6 +132,17 @@ TEST(sampling_cpu_clock_report, tree_merges_stacks_with_a_common_start)
     EXPECT_THAT(self_percents(report), ElementsAre("25.0", "16.7", "100.0"));
 }
 
+TEST(sampling_cpu_clock_report, tree_self_is_zero_when_the_children_use_all_the_time)
+{
+    // As sums of seconds, the two children exceed their parent by one rounding step
+    auto const report =
+        make_report({ { .frames = { "main", "work" }, .milliseconds = 2 },
+                      { .frames = { "main", "rest" }, .milliseconds = 1 },
+                      { .frames = { "main", "work" }, .milliseconds = 7 } });
+
+    EXPECT_THAT(self_percents(report), ElementsAre("0.0", "100.0", "100.0"));
+}
+
 TEST(sampling_cpu_clock_report, tree_has_one_row_per_level_of_a_recursion)
 {
     EXPECT_THAT(rows_of(make_report(recursion())),
@@ -187,6 +198,20 @@ TEST(sampling_cpu_clock_report, threads_are_separate_or_collapsed)
     auto const collapsed = make_report(stacks, { .collapse_threads = true });
     EXPECT_THAT(rows_of(collapsed), ElementsAre(row{ ">>> work", 2, 3 }));
     EXPECT_EQ(report_json(collapsed).at("thread_count"), 2);
+}
+
+TEST(sampling_cpu_clock_report, flat_threads_have_their_own_rows_or_share_them)
+{
+    const std::vector<sampled_stack> stacks{
+        { .frames = { "work" }, .milliseconds = 1, .thread_id = k_thread },
+        { .frames = { "work" }, .milliseconds = 2, .thread_id = k_other_thread },
+        { .frames = { "work" }, .milliseconds = 3, .thread_id = k_thread }
+    };
+
+    EXPECT_THAT(rows_of(make_report(stacks, { .flat = true })),
+                ElementsAre(row{ "|0>>> work", 2, 4 }, row{ "|1>>> work", 1, 2 }));
+    EXPECT_THAT(rows_of(make_report(stacks, { .flat = true, .collapse_threads = true })),
+                ElementsAre(row{ ">>> work", 3, 6 }));
 }
 
 TEST(sampling_cpu_clock_report, timeline_keeps_one_row_per_sample)

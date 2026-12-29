@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 #include "core/wall_clock_report.hpp"
-#include "common/string_utility.hpp"
 #include "core/call_tree_report.hpp"
 
 #include <fmt/format.h>

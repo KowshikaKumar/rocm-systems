@@ -159,13 +159,16 @@ struct call_node
             return k_percent * std::chrono::duration<double>{ *self_time }.count() /
                    data.sum;
         }
-        auto const cpu_children = std::accumulate(children.begin(), children.end(), 0.0,
-                                                  [](double total, const call_node& kid) {
-                                                      return kid.kind == call_kind::gpu
-                                                                 ? total
-                                                                 : total + kid.data.sum;
-                                                  });
-        return k_percent * (data.sum - cpu_children) / data.sum;
+        // Integers: a difference of sums of seconds can be just below zero
+        auto const own_ns = std::accumulate(
+            children.begin(), children.end(), static_cast<std::int64_t>(data.total_ns),
+            [](std::int64_t remaining, const call_node& kid) {
+                return kid.kind == call_kind::gpu
+                           ? remaining
+                           : remaining - static_cast<std::int64_t>(kid.data.total_ns);
+            });
+        return k_percent * static_cast<double>(own_ns) /
+               static_cast<double>(data.total_ns);
     }
 };
 

@@ -45,8 +45,26 @@ sampling_cpu_clock_report::add_path(call_node& root, std::span<const std::string
     }
 }
 
+call_node&
+sampling_cpu_clock_report::function_row(call_node& root, function_rows& rows,
+                                        const std::string& name) const
+{
+    if(m_settings.timeline)
+    {
+        return root.child(name, call_kind::cpu, child_policy::append);
+    }
+    if(const auto found = rows.find(name); found != rows.end())
+    {
+        return *found->second;
+    }
+    // The index has no such name, so the search of child() is not needed
+    auto& row = root.child(name, call_kind::cpu, child_policy::append);
+    rows.emplace(row.name, &row);
+    return row;
+}
+
 void
-sampling_cpu_clock_report::add_functions(call_node&                   root,
+sampling_cpu_clock_report::add_functions(call_node& root, function_rows& rows,
                                          std::span<const std::string> frames,
                                          report_nanoseconds           cpu_time) const
 {
@@ -58,7 +76,7 @@ sampling_cpu_clock_report::add_functions(call_node&                   root,
         {
             continue;
         }
-        auto& function = root.child(name, call_kind::cpu, policy_of(m_settings));
+        auto& function = function_row(root, rows, name);
         function.data.add(cpu_time);
         const auto self    = name == frames.back() ? cpu_time : report_nanoseconds{};
         function.self_time = function.self_time.value_or(report_nanoseconds{}) + self;
@@ -76,12 +94,12 @@ sampling_cpu_clock_report::add_stack(std::uint64_t                thread_id,
     }
     m_threads.insert(thread_id);
     m_trees.thread_count = m_threads.size();
-    auto& root =
-        m_trees.by_thread[m_settings.collapse_threads ? call_tree::k_collapsed_thread
-                                                      : thread_id];
+    const auto tree =
+        m_settings.collapse_threads ? call_tree::k_collapsed_thread : thread_id;
+    auto& root = m_trees.by_thread[tree];
     if(m_settings.flat)
     {
-        add_functions(root, frames, cpu_time);
+        add_functions(root, m_function_rows[tree], frames, cpu_time);
     }
     else
     {
