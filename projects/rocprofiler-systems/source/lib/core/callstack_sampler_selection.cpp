@@ -11,8 +11,13 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
+#include <set>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace rocprofsys
 {

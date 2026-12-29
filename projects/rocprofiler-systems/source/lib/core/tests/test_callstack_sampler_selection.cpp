@@ -17,14 +17,17 @@ namespace
 using rocprofsys::callstack_sampler;
 using rocprofsys::find_legacy_sampler_requests;
 using rocprofsys::has_thread_metrics;
-using rocprofsys::legacy_request_values;
 using rocprofsys::select_callstack_sampler;
 
 namespace env_vars = rocprofsys::env_vars;
 
 using names_t = std::vector<std::string>;
 
-const names_t k_one_request = { env_vars::SAMPLING_REALTIME };
+names_t
+one_request()
+{
+    return { env_vars::SAMPLING_REALTIME };
+}
 
 TEST(callstack_sampler_selection, nothing_set_selects_the_standard_sampler)
 {
@@ -39,18 +42,18 @@ TEST(callstack_sampler_selection, off_without_a_request_selects_the_standard_sam
 TEST(callstack_sampler_selection, on_selects_the_legacy_sampler)
 {
     EXPECT_EQ(select_callstack_sampler(true, {}), callstack_sampler::legacy);
-    EXPECT_EQ(select_callstack_sampler(true, k_one_request), callstack_sampler::legacy);
+    EXPECT_EQ(select_callstack_sampler(true, one_request()), callstack_sampler::legacy);
 }
 
 TEST(callstack_sampler_selection, request_selects_the_legacy_sampler_if_not_set)
 {
-    EXPECT_EQ(select_callstack_sampler(std::nullopt, k_one_request),
+    EXPECT_EQ(select_callstack_sampler(std::nullopt, one_request()),
               callstack_sampler::legacy);
 }
 
 TEST(callstack_sampler_selection, request_with_off_set_by_the_user_is_an_error)
 {
-    EXPECT_THROW((void) select_callstack_sampler(false, k_one_request),
+    EXPECT_THROW((void) select_callstack_sampler(false, one_request()),
                  std::runtime_error);
 }
 

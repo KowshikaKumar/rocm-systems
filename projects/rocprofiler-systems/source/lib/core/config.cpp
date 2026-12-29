@@ -63,6 +63,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -672,7 +673,7 @@ get_setting_flag(const char* name)
 // the rest of the code only reads that setting. Runs after the modes have changed the
 // settings that it reads.
 void
-apply_callstack_sampler_selection(const std::shared_ptr<settings>& _config)
+apply_callstack_sampler_selection(const std::shared_ptr<settings>& all_settings)
 {
     if(!get_setting_flag(env_vars::USE_SAMPLING))
     {
@@ -691,7 +692,7 @@ apply_callstack_sampler_selection(const std::shared_ptr<settings>& _config)
 
     // A value that equals the default still counts as set by the user
     auto const setting =
-        _config->find(std::string{ env_vars::USE_LEGACY_CALLSTACK_SAMPLER });
+        all_settings->find(std::string{ env_vars::USE_LEGACY_CALLSTACK_SAMPLER });
     auto user_legacy = std::optional<bool>{};
     if(setting->second->get_updated())
     {
