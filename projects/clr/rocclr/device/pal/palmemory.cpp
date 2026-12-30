@@ -105,7 +105,8 @@ bool Memory::create(Resource::MemoryType memType, Resource::CreateParams* params
     if (amd::IS_HIP && dev().settings().apuSystem_) {
       Pal::gpusize totalAlloc = dev().TotalAlloc();
       if (memType == Local && totalAlloc > dev().GetMaxFrameBuffer()) {
-        memType = RemoteUSWC;
+        // Images are never CPU mapped; buffers may be, so they keep the mappable type.
+        memType = desc().buffer_ ? RemoteUSWC : RemoteGpuOnly;
       }
     }
     // Create a resource in PAL
@@ -124,12 +125,13 @@ bool Memory::create(Resource::MemoryType memType, Resource::CreateParams* params
       }
       // Don't switch to USWC if persistent memory was explicitly asked
       else if ((allocAttempt > 0) && (memoryType() == Persistent)) {
-        memType = RemoteUSWC;
+        memType = desc().buffer_ ? RemoteUSWC : RemoteGpuOnly;
       }
       // Remote cacheable to uncacheable
       else if (memoryType() == Remote) {
-        memType = RemoteUSWC;
-      } else if (dev().settings().apuSystem_ && memoryType() == RemoteUSWC) {
+        memType = desc().buffer_ ? RemoteUSWC : RemoteGpuOnly;
+      } else if (dev().settings().apuSystem_ &&
+                 ((memoryType() == RemoteUSWC) || (memoryType() == RemoteGpuOnly))) {
         if (size() > (freeMemory[0] * Ki) || allocAttempt >= 2) {
           break;
         }
@@ -154,6 +156,10 @@ bool Memory::create(Resource::MemoryType memType, Resource::CreateParams* params
           // Marks memory object for direct GPU access to the host memory
           flags_ |= HostMemoryDirectAccess;
         }
+        break;
+      case Resource::RemoteGpuOnly:
+        // Deliberately no direct access: this memory has no CPU mapping, so the host blit paths
+        // must not be selected for it.
         break;
       case Resource::View: {
         Resource::ViewParams* view = reinterpret_cast<Resource::ViewParams*>(params);
@@ -191,7 +197,8 @@ bool Memory::create(Resource::MemoryType memType, Resource::CreateParams* params
   // Record what PAL requires for an image's own memory, before CreateImage() rounds it up to
   // MaxGpuAlignment. Views, buffer-backed, pinned and interop images use other memory.
   const bool ownsMemory = (memoryType() == Local) || (memoryType() == Persistent) ||
-                          (memoryType() == Remote) || (memoryType() == RemoteUSWC);
+                          (memoryType() == Remote) || (memoryType() == RemoteUSWC) ||
+                          (memoryType() == RemoteGpuOnly);
   if (result && ownsMemory && (image() != nullptr)) {
     Pal::GpuMemoryRequirements req = {};
     image()->GetGpuMemoryRequirements(&req);
